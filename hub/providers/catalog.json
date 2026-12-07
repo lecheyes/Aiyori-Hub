@@ -1,0 +1,72 @@
+[
+  {
+    "id": "rss-generic",
+    "name": "Feed RSS genérico",
+    "description": "Qualquer feed RSS de torrents. Abre o formulário: cole a URL do feed e use o marcador de busca do endereço.",
+    "driver": "rss_xml",
+    "url": "https://feed.example/rss?q={query}",
+    "site_url": "https://feed.example/",
+    "tags": [
+      "rss",
+      "genérico"
+    ],
+    "requires_setup": true
+  },
+  {
+    "id": "json-generic",
+    "name": "Feed JSON genérico",
+    "description": "Qualquer API JSON que devolva uma lista de releases. Cole a URL e use o marcador de busca do endereço.",
+    "driver": "json_feed",
+    "url": "https://feed.example/api/search?q={query}",
+    "site_url": "https://feed.example/",
+    "tags": [
+      "json",
+      "genérico"
+    ],
+    "requires_setup": true
+  },
+  {
+    "id": "torznab-generic",
+    "name": "Torznab (indexador seu)",
+    "description": "Para um indexador Torznab que você já usa: cole a URL do endpoint e a chave API.",
+    "driver": "torznab",
+    "url": "https://indexer.example/api",
+    "site_url": "https://indexer.example/",
+    "categories": "5070",
+    "tags": [
+      "torznab",
+      "avançado"
+    ],
+    "requires_setup": true
+  },
+  {
+    "id": "prowlarr",
+    "name": "Prowlarr (Torznab local)",
+    "description": "Para quem já usa o Prowlarr na própria máquina. Abre o formulário com o endereço local; cole a URL Torznab do indexador e a chave API.",
+    "driver": "torznab",
+    "url": "http://127.0.0.1:9696/1/api",
+    "site_url": "http://127.0.0.1:9696/",
+    "local": true,
+    "categories": "5070",
+    "tags": [
+      "avançado",
+      "local"
+    ],
+    "requires_setup": true
+  },
+  {
+    "id": "jackett",
+    "name": "Jackett (Torznab local)",
+    "description": "Para quem já usa o Jackett na própria máquina. Abre o formulário com o endereço local; cole a chave API.",
+    "driver": "torznab",
+    "url": "http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/api",
+    "site_url": "http://127.0.0.1:9117/",
+    "local": true,
+    "categories": "5070",
+    "tags": [
+      "avançado",
+      "local"
+    ],
+    "requires_setup": true
+  }
+]
