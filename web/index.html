@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0E111B">
+  <script src="/theme-init.js"></script>
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Aiyori Hub</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="icon" type="image/png" href="/logo.png">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/player.css">
+  <link rel="stylesheet" href="/onboarding.css">
+  <script src="/i18n.js" defer></script>
+  <script src="/lang/pt-BR.js" defer></script>
+  <script src="/lang/en.js" defer></script>
+  <script src="/lang/es.js" defer></script>
+  <script src="/lang/ja.js" defer></script>
+  <script src="/tts.js" defer></script>
+  <script src="/app.js" defer></script>
+  <script src="/prefs.js" defer></script>
+  <script src="/shortcuts.js" defer></script>
+  <script src="/downloads.js" defer></script>
+  <script src="/calendar.js" defer></script>
+  <script src="/study.js" defer></script>
+  <script src="/look.js" defer></script>
+  <script src="/playerbar.js" defer></script>
+  <script src="/player-menu.js" defer></script>
+  <script src="/player.js" defer></script>
+  <script src="/onboarding.js" defer></script>
+</head>
+<body>
+  <div class="top-loader" id="top-loader" hidden aria-hidden="true"></div>
+  <div class="backdrop" id="backdrop" aria-hidden="true"></div>
+
+  <aside class="sidebar" aria-label="Navegação principal" data-i18n-aria="nav.main">
+    <a class="brand" href="#/library" data-tip="Aiyori Hub">
+      <span class="brand-mark"><img class="brand-logo" src="/logo.png" alt="Aiyori Hub"></span><span class="brand-name">Aiyori<b>Hub</b></span>
+    </a>
+    <nav class="side-main">
+      <a href="#/library" data-nav="library" data-tip="Início" data-i18n-tip="nav.home">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/></svg>
+        <span data-i18n="nav.home">Início</span>
+      </a>
+      <a href="#/calendar" data-nav="calendar" data-tip="Calendário" data-i18n-tip="nav.calendar">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/></svg>
+        <span data-i18n="nav.calendar">Calendário</span>
+      </a>
+      <a href="#/lists" data-nav="lists" data-tip="Biblioteca / Listas" data-i18n-tip="nav.lists_tip">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="19" cy="18" r="2"/></svg>
+        <span data-i18n="nav.lists">Minhas listas</span>
+      </a>
+      <a href="#/discover" data-nav="discover" data-tip="Descobrir" data-i18n-tip="nav.discover">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polygon points="10 10 16 8 14 14 8 16 10 10"/></svg>
+        <span data-i18n="nav.discover">Descobrir</span>
+      </a>
+      <a href="#/notebook" data-nav="notebook" data-tip="Caderno" data-i18n-tip="nav.notebook">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9Z"/></svg>
+        <span data-i18n="nav.notebook">Caderno</span>
+      </a>
+      <a href="#/downloads" data-nav="downloads" data-tip="Downloads" data-i18n-tip="nav.downloads">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        <span data-i18n="nav.downloads">Downloads</span><span class="nbadge" id="dl-badge" hidden></span>
+      </a>
+      <button class="side-action" id="side-scan-btn" type="button" data-tip="Escanear biblioteca" data-i18n-tip="nav.scan_tip">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        <span data-i18n="nav.scan">Escanear</span>
+      </button>
+    </nav>
+    <div class="side-foot">
+      <nav class="side-bottom">
+        <a href="#/providers" data-nav="providers" data-tip="Provedores" data-i18n-tip="nav.providers">
+          <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a7.9 7.9 0 0 0 0-6M4.6 9a7.9 7.9 0 0 0 0 6M15.8 18.5a11.5 11.5 0 0 0 0-13M8.2 5.5a11.5 11.5 0 0 0 0 13"/></svg>
+          <span data-i18n="nav.providers">Provedores</span>
+        </a>
+        <a href="#/settings" data-nav="settings" data-tip="Configurações" data-i18n-tip="nav.settings">
+          <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+          <span data-i18n="nav.settings">Configurações</span>
+        </a>
+      </nav>
+      <a class="side-status" id="side-status" href="#/settings" data-tip="Motor / Celular" data-i18n-tip="nav.status_tip">
+        <span class="dot"></span><span class="side-status-txt">Motor…</span>
+      </a>
+      <button class="side-toggle" id="side-toggle" type="button" aria-expanded="false" data-tip="Expandir menu" data-i18n-tip="nav.expand">
+        <svg class="ico-svg ico-chev" viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+        <span data-i18n="nav.collapse">Recolher</span>
+      </button>
+    </div>
+  </aside>
+
+  <header class="topbar">
+    <a class="brand brand-mobile" href="#/library" title="Aiyori Hub"><span class="brand-mark"><img class="brand-logo" src="/logo.png" alt="Aiyori Hub"></span></a>
+    <form class="search" id="search-form" role="search">
+      <span class="ico">⌕</span>
+      <input id="search-input" type="search" placeholder="Buscar obra no AniList…" data-i18n-placeholder="top.search" autocomplete="off" enterkeyhint="search">
+    </form>
+    <div class="status" id="aiyori-status" title="Motor de tradução" data-i18n-title="top.engine">
+      <span class="dot"></span><span class="label">Motor…</span>
+    </div>
+    <div class="notif-wrap">
+      <button class="btn ghost icon-btn notif-btn" id="notif-btn" type="button" title="Avisos de lançamento" aria-label="Avisos de lançamento" data-i18n-title="fav.notif_tip" data-i18n-aria="fav.notif_tip" aria-expanded="false">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+        <span class="nbadge" id="notif-badge" hidden></span>
+      </button>
+      <div class="glass notif-pop" id="notif-pop" hidden role="dialog" aria-label="Avisos de lançamento" data-i18n-aria="fav.notif_tip"></div>
+    </div>
+    <button class="btn ghost" id="scan-btn" type="button" title="Escanear pastas da biblioteca" data-i18n-title="top.scan_tip" data-i18n="top.scan">⟳ Escanear</button>
+  </header>
+
+  <main id="view" tabindex="-1" aria-live="polite"></main>
+
+  <nav class="bottom-nav" aria-label="Navegação" data-i18n-aria="nav.nav">
+    <a href="#/library" data-nav="library"><span class="ico">⌂</span><span data-i18n="nav.home">Início</span></a>
+    <a href="#/continue" data-nav="continue"><span class="ico">▶</span><span data-i18n="nav.continue">Continuar</span></a>
+    <a href="#/notebook" data-nav="notebook"><span class="ico">★</span><span data-i18n="nav.notebook">Caderno</span></a>
+    <a href="#/downloads" data-nav="downloads"><span class="ico">⬇</span><span data-i18n="nav.downloads">Downloads</span></a>
+    <button type="button" id="more-btn" data-nav="more" aria-expanded="false" aria-controls="more-sheet"><span class="ico">⋯</span><span data-i18n="nav.more">Mais</span></button>
+  </nav>
+  <div class="sheet-scrim" id="more-sheet" hidden>
+    <div class="sheet more-sheet" role="dialog" aria-label="Mais opções" data-i18n-aria="nav.more_opts">
+      <div class="sheet-grip" aria-hidden="true"></div>
+      <a href="#/calendar"><span class="ico">📅</span><span data-i18n="nav.calendar">Calendário</span></a>
+      <a href="#/discover"><span class="ico">✦</span><span data-i18n="nav.discover">Descobrir</span></a>
+      <a href="#/lists"><span class="ico">☰</span><span data-i18n="nav.lists">Minhas listas</span></a>
+      <a href="#/providers"><span class="ico">⌁</span><span data-i18n="nav.providers">Provedores</span></a>
+      <a href="#/settings"><span class="ico">⚙</span><span data-i18n="nav.settings">Configurações</span></a>
+    </div>
+  </div>
+
+  <div class="toast-wrap" id="toasts" aria-live="polite"></div>
+
+  <dialog id="match-dialog" class="glass">
+    <form method="dialog" class="dlg">
+      <h3 data-i18n="match.title">Associar à obra</h3>
+      <p class="muted" id="match-files"></p>
+      <input id="match-q" type="search" placeholder="Buscar no AniList…" data-i18n-placeholder="match.search" autocomplete="off">
+      <div class="match-results" id="match-results"></div>
+      <div class="dlg-actions">
+        <button class="btn ghost" value="unlink" id="match-unlink" type="button" data-i18n="match.unlink">Desassociar</button>
+        <button class="btn" value="cancel" data-i18n="common.close">Fechar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <section id="player" class="player" hidden aria-label="Player de Estudo" data-i18n-aria="pl.aria">
+    <video id="pl-video" playsinline preload="metadata"></video>
+    <div class="pl-gest" id="pl-gest" aria-hidden="true"></div>
+    <div class="pl-seek l" id="pl-seek-l" aria-hidden="true"><span>«</span><b>−10s</b></div>
+    <div class="pl-seek r" id="pl-seek-r" aria-hidden="true"><span>»</span><b>+10s</b></div>
+    <div class="pl-loading" id="pl-loading" hidden><span class="spin"></span><span id="pl-loading-text" data-i18n="pl.preparing">Preparando…</span><div class="pl-prog" id="pl-prog" hidden><i></i></div></div>
+    <div class="pl-top">
+      <button class="pl-btn pl-exit" id="pl-close" type="button" title="Sair do episódio (Esc)" aria-label="Sair do episódio (Esc)" data-i18n-title="p.exit" data-i18n-aria="p.exit"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg></button>
+      <div class="pl-title"><span id="pl-title"></span><div class="pl-epline"><b id="pl-ep"></b><span id="pl-sub"></span></div></div>
+    </div>
+    <div class="pl-bottom" id="pl-bottom">
+      <div class="pl-bar" id="pl-bar" role="slider" tabindex="0" aria-label="Posição no vídeo" data-i18n-aria="pl.seek" aria-valuemin="0">
+        <div class="pl-hover" id="pl-hover" hidden aria-hidden="true"><video id="pl-prev" muted playsinline preload="auto" tabindex="-1"></video><span id="pl-hover-label"></span></div>
+        <div class="pl-segs" id="pl-segs"></div>
+        <i class="pl-knob" id="pl-knob"></i>
+      </div>
+      <div class="pl-controls">
+        <button class="pl-btn" id="pl-play" type="button" title="Reproduzir/pausar (Espaço)" aria-label="Reproduzir/pausar (Espaço)" data-i18n-title="pl.play" data-i18n-aria="pl.play"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="i-play" d="M7 4.5v15l13-7.5z"/><path class="i-pause" d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg></button>
+        <button class="pl-btn" id="pl-prevep" type="button" title="Episódio anterior (B)" aria-label="Episódio anterior (B)" data-i18n-title="pl.prev" data-i18n-aria="pl.prev"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>
+        <button class="pl-btn" id="pl-nextep" type="button" title="Próximo episódio (N)" aria-label="Próximo episódio (N)" data-i18n-title="pl.next" data-i18n-aria="pl.next"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
+        <div class="pl-volume"><button class="pl-btn" id="pl-mute" type="button" title="Volume / mudo (M)" aria-label="Volume / mudo (M)" data-i18n-title="pl.mute" data-i18n-aria="pl.mute"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="i-wave" d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/><path class="i-mute" d="m16 9 6 6m0-6-6 6"/></svg></button><input id="pl-vol" type="range" min="0" max="1" step="0.05" aria-label="Volume" data-i18n-aria="pl.volume"></div>
+        <span class="pl-time" id="pl-time">00:00 / 00:00</span>
+        <span class="pl-gap"></span>
+        <button class="pl-btn" id="pl-queuebtn" type="button" title="Fila de episódios" aria-label="Fila de episódios" data-i18n-title="pl.queue" data-i18n-aria="pl.queue" aria-expanded="false" aria-haspopup="menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h12M4 12h12M4 17h8M18 14l3 3-3 3"/></svg></button>
+        <button class="pl-btn" id="pl-cc" type="button" title="Legendas (Alt+L)" aria-label="Legendas" data-i18n-aria="pl.subs"><b>CC</b><span id="pl-cc-src" hidden>—</span></button>
+        <button class="pl-btn" id="pl-pip" type="button" title="Picture-in-Picture" aria-label="Picture-in-Picture"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="11" width="7" height="6" rx="1"/></svg></button>
+        <button class="pl-btn" id="pl-gear" type="button" title="Configurações do player" aria-label="Configurações do player" data-i18n-title="pl.settings" data-i18n-aria="pl.settings" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.6a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8Z"/><path d="M19.4 13.5c.1-.5.1-1 .1-1.5s0-1-.1-1.5l2-1.5-2-3.5-2.4.9a7.7 7.7 0 0 0-2.6-1.5L14 2h-4l-.4 2.4A7.7 7.7 0 0 0 7 5.9l-2.4-.9-2 3.5 2 1.5c-.1.5-.1 1-.1 1.5s0 1 .1 1.5l-2 1.5 2 3.5 2.4-.9c.8.6 1.7 1.1 2.6 1.5L10 22h4l.4-2.4c.9-.4 1.8-.9 2.6-1.5l2.4.9 2-3.5-2-1.5Z"/></svg></button>
+        <button class="pl-btn" id="pl-full" type="button" title="Tela cheia (F)" aria-label="Tela cheia (F)" data-i18n-title="pl.full" data-i18n-aria="pl.full"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
+      </div>
+    </div>
+    <button class="pl-skip" id="pl-skip" type="button" hidden></button>
+    <div class="pl-panel" id="pl-menu" hidden role="menu" aria-label="Configurações do player" data-i18n-aria="pl.settings"></div>
+    <div class="pl-panel" id="pl-queue" hidden role="dialog" aria-label="Fila de episódios" data-i18n-aria="pl.queue"></div>
+    <svg class="pl-filters" width="0" height="0" aria-hidden="true"><filter id="pl-sharpen"><feConvolveMatrix order="3" preserveAlpha="true" kernelMatrix="0 -0.4 0 -0.4 2.6 -0.4 0 -0.4 0"/></filter></svg>
+    <div class="pl-stage" id="pl-stage">
+      <div class="pl-subs" id="pl-subs" hidden>
+        <div class="pl-cue-support" id="pl-support"></div>
+        <div class="pl-cue-study" id="pl-study"></div>
+      </div>
+    </div>
+    <div class="pl-note" id="pl-note" hidden></div>
+    <div class="pl-shadow-badge" id="pl-shadow" hidden aria-live="polite"></div>
+    <div class="pl-scrim" id="pl-scrim" hidden></div>
+    <div class="popover glass" id="pl-pop" hidden role="dialog" aria-label="Explicação" data-i18n-aria="pl.explain">
+      <div class="sheet-grip" aria-hidden="true"></div>
+      <div class="pop-head"><b id="pop-word"></b>
+        <span class="pop-tools"><button class="icon" id="pop-speak" type="button" title="Ouvir pronúncia" aria-label="Ouvir pronúncia" data-i18n-title="pl.speak" data-i18n-aria="pl.speak">🔊</button><button class="icon" id="pop-close" type="button" title="Fechar" aria-label="Fechar" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button></span></div>
+      <div id="pop-body" class="pop-body"></div>
+      <div class="pop-actions">
+        <button class="btn" id="pop-save" type="button" data-i18n="pl.save">★ Salvar no Caderno</button>
+      </div>
+    </div>
+    <div class="pl-look glass" id="pl-lookbox" hidden role="dialog" aria-label="Aparência e sincronia" data-i18n-aria="pl.look"></div>
+    <div class="pl-panel" id="pl-ccbox" hidden role="menu" aria-label="Legendas" data-i18n-aria="pl.subs"></div>
+    <div class="pl-help glass" id="pl-helpbox" hidden>
+      <b data-i18n="pl.help">Atalhos</b>
+      <ul>
+        <li><kbd data-i18n="help.space">Espaço</kbd> <span data-i18n="help.play">play/pausa</span></li>
+        <li><kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd> <span data-i18n="help.cue">fala anterior/próxima</span></li>
+        <li><kbd>Alt</kbd>+<kbd>R</kbd> <span data-i18n="help.repeat">repetir fala</span></li>
+        <li><kbd>Alt</kbd>+<kbd>S</kbd> <span data-i18n="help.save">salvar frase</span></li>
+        <li><kbd>Alt</kbd>+<kbd>L</kbd> <span data-i18n="help.subs">menu Legendas</span></li>
+        <li><kbd>Alt</kbd>+<kbd>D</kbd> <span data-i18n="help.student">Modo Estudante</span></li>
+        <li><kbd>Alt</kbd>+<kbd>I</kbd> <span data-i18n="help.invert">inverter destaque</span></li>
+        <li><kbd>Alt</kbd>+<kbd>F</kbd> <span data-i18n="help.full">tela cheia</span></li>
+        <li><kbd>M</kbd> <span data-i18n="help.mute">mudo</span> · <kbd>N</kbd>/<kbd>B</kbd> <span data-i18n="help.episodes">próximo/anterior episódio</span></li>
+        <li><kbd>Esc</kbd> <span data-i18n="help.close">fechar</span></li>
+      </ul>
+    </div>
+  </section>
+</body>
+</html>

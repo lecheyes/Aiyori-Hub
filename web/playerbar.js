@@ -1,0 +1,144 @@
+/* Aiyori Hub — barra de reprodução segmentada por capítulos, com preview no hover. */
+'use strict';
+
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const kindName = (k) => (k === 'op' ? window.t('bar.opening') : k === 'ed' ? window.t('bar.ending') : '');
+  const PREVIEW_TIMEOUT = 400;
+
+  let video = null;
+  let chapters = [];
+  let segments = [];          // cobre [0, duração] sem buracos
+  let duration = 0;
+  let src = '';
+  let dragging = false;
+  let wanted = 0;             // instante pedido ao preview
+  let previewTimer = 0;
+  let previewBroken = false;
+  let wake = () => {};
+  let seekEnd = () => {};
+
+  const fmt = (s) => window.AiyoriHub.fmtTime(s);
+  const total = () => (video && isFinite(video.duration) && video.duration) || duration;
+  const chapterAt = (t) => chapters.find((c) => t >= c.start && t < c.end) || null;
+  const chapterName = (c) => (c ? kindName(c.kind) || c.title || window.t('bar.episode') : window.t('bar.episode'));
+
+  function build() {
+    const { h } = window.AiyoriHub;
+    const end = total();
+    segments = [];
+    let at = 0;
+    for (const c of chapters) {
+      if (c.start - at > 0.5) segments.push({ start: at, end: c.start });
+      segments.push({ start: c.start, end: c.end, kind: c.kind });
+      at = c.end;
+    }
+    if (!segments.length || end - at > 0.5) segments.push({ start: at, end: end || 1 });
+    $('pl-segs').replaceChildren(...segments.map((s) => {
+      s.buf = h('i', { class: 'buf' }); s.fill = h('i', { class: 'fill' });
+      const el = h('div', { class: `pl-seg${s.kind && s.kind !== 'episode' ? ` ${s.kind}` : ''}` }, s.buf, s.fill);
+      el.style.flexGrow = String(Math.max(0.001, s.end - s.start));
+      return el;
+    }));
+    update();
+  }
+
+  function bufferedEnd() {
+    const b = video.buffered;
+    for (let i = 0; i < b.length; i++) if (b.start(i) <= video.currentTime + 0.5 && b.end(i) >= video.currentTime) return b.end(i);
+    return 0;
+  }
+
+  function update() {
+    if (!video) return;
+    const t = video.currentTime || 0; const buf = bufferedEnd(); const end = total();
+    const pct = (s, x) => `${Math.max(0, Math.min(1, (x - s.start) / (s.end - s.start || 1))) * 100}%`;
+    for (const s of segments) { s.fill.style.width = pct(s, t); s.buf.style.width = pct(s, buf); }
+    $('pl-knob').style.left = `${end ? Math.min(100, (t / end) * 100) : 0}%`;
+    const bar = $('pl-bar');
+    bar.setAttribute('aria-valuemax', String(Math.floor(end || 0)));
+    bar.setAttribute('aria-valuenow', String(Math.floor(t)));
+    bar.setAttribute('aria-valuetext', `${fmt(t)} de ${fmt(end)}`);
+    $('pl-time').textContent = `${fmt(t)} / ${fmt(end)}`;
+  }
+
+  function timeAt(e) {
+    const r = $('pl-bar').getBoundingClientRect();
+    const x = Math.max(0, Math.min(1, (e.clientX - r.left) / (r.width || 1)));
+    return { t: x * total(), x: x * r.width, width: r.width };
+  }
+
+  // ---- preview: segundo <video> mudo no mesmo stream; sem quadro, fica só o selo -------------
+  const canPreview = () => !previewBroken && window.AiyoriPrefs.isLocal()
+    && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+
+  function requestFrame(t) {
+    wanted = t;
+    const p = $('pl-prev');
+    if (!canPreview() || !src) return;
+    if (p.getAttribute('src') !== src) { p.src = src; p.load(); }
+    if (p.readyState < 1 || p.seeking) return;      // o 'seeked'/'loadedmetadata' retoma o pedido
+    if (Math.abs(p.currentTime - t) < 1) { $('pl-hover').classList.add('framed'); return; }
+    p.currentTime = t;
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(() => $('pl-hover').classList.remove('framed'), PREVIEW_TIMEOUT);
+  }
+
+  function hover(e) {
+    if (!total()) return;
+    const { t, x, width } = timeAt(e);
+    const card = $('pl-hover');
+    card.hidden = false;
+    const c = chapterAt(t);
+    $('pl-hover-label').textContent = chapters.length ? `${chapterName(c)} · ${fmt(t)}` : fmt(t);
+    const half = card.offsetWidth / 2;
+    card.style.left = `${Math.max(half, Math.min(width - half, x))}px`;
+    requestFrame(t);
+  }
+
+  const hideHover = () => { if (!dragging) $('pl-hover').hidden = true; };
+
+  function setChapters(list, length) {
+    chapters = list || []; duration = length || 0;
+    build();
+  }
+
+  function setSource(url) {
+    src = url || ''; previewBroken = false;
+    const p = $('pl-prev');
+    p.removeAttribute('src'); p.load();
+    $('pl-hover').classList.remove('framed'); $('pl-hover').hidden = true;
+  }
+
+  function destroy() { clearTimeout(previewTimer); dragging = false; setSource(''); setChapters([], 0); }
+
+  function init(vid, opts = {}) {
+    video = vid; wake = opts.onWake || wake; seekEnd = opts.onSeekEnd || seekEnd;
+    const bar = $('pl-bar'); const p = $('pl-prev');
+    for (const ev of ['timeupdate', 'progress', 'seeked', 'emptied']) video.addEventListener(ev, update);
+    video.addEventListener('durationchange', build);
+    bar.addEventListener('pointerdown', (e) => {
+      if (!total()) return;
+      dragging = true; bar.classList.add('dragging'); bar.setPointerCapture(e.pointerId);
+      video.currentTime = timeAt(e).t; update(); hover(e);
+    });
+    bar.addEventListener('pointermove', (e) => { hover(e); if (dragging) { video.currentTime = timeAt(e).t; update(); wake(); } });
+    const stop = () => {
+      if (!dragging) return;
+      dragging = false; bar.classList.remove('dragging'); $('pl-hover').hidden = true;
+      seekEnd(video.currentTime);
+    };
+    bar.addEventListener('pointerup', stop);
+    bar.addEventListener('pointercancel', stop);
+    bar.addEventListener('pointerleave', hideHover);
+    p.addEventListener('loadedmetadata', () => requestFrame(wanted));
+    p.addEventListener('seeked', () => {
+      clearTimeout(previewTimer);
+      $('pl-hover').classList.add('framed');
+      if (Math.abs(p.currentTime - wanted) >= 1) requestFrame(wanted);
+    });
+    p.addEventListener('error', () => { if (p.getAttribute('src')) { previewBroken = true; $('pl-hover').classList.remove('framed'); } });
+  }
+
+  window.AiyoriBar = { init, setChapters, setSource, destroy, chapterAt, isDragging: () => dragging };
+})();

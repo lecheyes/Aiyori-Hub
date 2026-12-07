@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="{{lang}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0E111B">
+  <title>{{title}} · Aiyori Hub</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="icon" type="image/png" href="/logo.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body class="pair-page">
+  <main class="pair-card glass">
+    <div class="brand-mark pair-logo"><img class="brand-logo" src="/logo.png" alt="Aiyori Hub"></div>
+    <h1>{{h1}}</h1>
+    <p class="muted">{{intro}}</p>
+    {{error}}
+    <form method="post" action="/pair" class="pair-form">
+      <input name="pin" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"
+             placeholder="000000" aria-label="{{pin}}" required>
+      <button class="btn primary" type="submit">{{button}}</button>
+    </form>
+    <p class="muted small">{{hint}}</p>
+  </main>
+</body>
+</html>

@@ -1,0 +1,43 @@
+Aiyori Hub - Third-Party Licenses & Notices
+==============================================
+
+1. FFmpeg (essentials binary via imageio-ffmpeg)
+   License: LGPL v2.1+ / GPL v2+ (https://ffmpeg.org/legal.html)
+
+2. aria2 (aria2c.exe)
+   License: GNU General Public License v2+ (https://aria2.github.io/)
+
+3. kokoro-onnx (https://github.com/thewh1teagle/kokoro-onnx)
+   License: MIT License
+
+4. onnxruntime (https://onnxruntime.ai/)
+   License: MIT License
+
+5. edge-tts (https://github.com/rany2/edge-tts)
+   License: LGPL v3
+
+6. FastAPI / Starlette / Uvicorn / httpx / pysubs2
+   Licenses: MIT / BSD-3-Clause
+
+7. espeak-ng (via espeakng-loader)
+   License: GNU General Public License v3+ (https://github.com/espeak-ng/espeak-ng)
+   Source code: https://github.com/espeak-ng/espeak-ng
+
+8. phonemizer (https://github.com/bootphon/phonemizer)
+   License: GNU General Public License v3+
+
+9. imageio-ffmpeg (https://github.com/imageio/imageio-ffmpeg)
+   License: BSD 2-Clause
+
+10. aiohttp (https://github.com/aio-libs/aiohttp)
+    License: Apache License 2.0
+
+11. Google Sans font (web/fonts/GoogleSans.ttf)
+    License: SIL Open Font License 1.1 (full text in web/fonts/OFL.txt)
+
+Source code availability (GPL/LGPL components)
+----------------------------------------------
+FFmpeg, aria2, espeak-ng and phonemizer are distributed as unmodified
+third-party binaries/libraries. Their full license texts and corresponding
+source code are available at the URLs above, and on request via the Aiyori
+Hub project page.
