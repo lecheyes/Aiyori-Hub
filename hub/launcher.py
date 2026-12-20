@@ -16,6 +16,7 @@ from pathlib import Path
 from hub import config as cfgmod
 from hub import network as netmod
 from hub import paths as pathmod
+from hub import platform_os
 from hub.server import _launch_browser, create_app
 
 
@@ -28,25 +29,7 @@ def _setup_logging() -> None:
 
 
 def _find_browser_app() -> str:
-    if sys.platform != "win32":
-        return ""
-    pf = os.environ.get("ProgramFiles", r"C:\Program Files")
-    pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
-    la = os.environ.get("LOCALAPPDATA", "")
-    candidates = [
-        Path(pf) / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe",
-        Path(pf86) / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe",
-        Path(la) / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe",
-        Path(pf86) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
-        Path(pf) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
-        Path(pf) / "Google" / "Chrome" / "Application" / "chrome.exe",
-        Path(pf86) / "Google" / "Chrome" / "Application" / "chrome.exe",
-        Path(la) / "Google" / "Chrome" / "Application" / "chrome.exe",
-    ]
-    for c in candidates:
-        if c.is_file():
-            return str(c)
-    return ""
+    return platform_os.find_chromium_browser() or ""
 
 
 def _hub_already_running(port: int) -> bool:

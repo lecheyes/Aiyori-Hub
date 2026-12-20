@@ -10,6 +10,7 @@ import time
 from datetime import datetime, timezone
 
 import httpx
+from .httpclient import async_client
 
 from .db import Database
 from .imghosts import safe_img
@@ -135,7 +136,7 @@ class AniList:
         self._mem_cache[key] = (time.monotonic(), value)
 
     async def _post_graphql(self, query: str, variables: dict) -> dict:
-        async with httpx.AsyncClient(transport=self._transport, timeout=self._timeout) as c:
+        async with async_client(transport=self._transport, timeout=self._timeout) as c:
             r = await c.post(ENDPOINT, json={"query": query, "variables": variables},
                              headers={"Accept": "application/json"})
         body = r.json()

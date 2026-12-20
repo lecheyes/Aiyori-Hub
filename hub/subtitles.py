@@ -16,6 +16,7 @@ from pathlib import PurePosixPath
 from urllib.parse import urljoin
 
 import httpx
+from .httpclient import async_client
 
 from .providers.base import check_url
 from .scanner import parse_release
@@ -173,7 +174,7 @@ class SubtitleClient:
 
     async def _request(self, method: str, url: str, **kw) -> httpx.Response:
         """Requisição com anti-SSRF a cada salto e limite de tamanho."""
-        async with httpx.AsyncClient(transport=self.transport, timeout=TIMEOUT, follow_redirects=False,
+        async with async_client(transport=self.transport, timeout=TIMEOUT, follow_redirects=False,
                                      headers=HEADERS) as client:
             for _ in range(MAX_REDIRECTS + 1):
                 try:

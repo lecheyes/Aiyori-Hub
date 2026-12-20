@@ -23,16 +23,27 @@
   <script src="/lang/es.js" defer></script>
   <script src="/lang/ja.js" defer></script>
   <script src="/tts.js" defer></script>
+  <script src="/watch.js" defer></script>
+  <script src="/release-picker.js" defer></script>
   <script src="/app.js" defer></script>
+  <script src="/modules/catalog-views.js" defer></script>
+  <script src="/modules/settings-view.js" defer></script>
+  <script src="/modules/remote-view.js" defer></script>
   <script src="/prefs.js" defer></script>
   <script src="/shortcuts.js" defer></script>
   <script src="/downloads.js" defer></script>
+  <script src="/movies.js" defer></script>
+  <script src="/cinema.js" defer></script>
+  <script src="/cinema-settings.js" defer></script>
   <script src="/calendar.js" defer></script>
   <script src="/study.js" defer></script>
   <script src="/look.js" defer></script>
   <script src="/playerbar.js" defer></script>
   <script src="/player-menu.js" defer></script>
+  <script src="/modules/player-subs.js" defer></script>
+  <script src="/modules/player-study.js" defer></script>
   <script src="/player.js" defer></script>
+  <script src="/offline.js" defer></script>
   <script src="/onboarding.js" defer></script>
 </head>
 <body>
@@ -43,30 +54,72 @@
     <a class="brand" href="#/library" data-tip="Aiyori Hub">
       <span class="brand-mark"><img class="brand-logo" src="/logo.png" alt="Aiyori Hub"></span><span class="brand-name">Aiyori<b>Hub</b></span>
     </a>
+    <div class="app-switcher" role="navigation" aria-label="Alternar modo" data-i18n-aria="mode.switcher_aria">
+      <a class="app-sw-btn active" href="#/library" data-app-switch="anime" data-tip="Animes" data-i18n-tip="mode.anime" title="Animes" data-i18n-title="mode.anime">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        <span data-i18n="mode.anime">Animes</span>
+      </a>
+      <a class="app-sw-btn" href="#/movies" data-app-switch="cinema" data-tip="Filmes e Séries" data-i18n-tip="mode.cinema" title="Filmes e Séries" data-i18n-title="mode.cinema">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 9h5M2 15h5M17 9h5M17 15h5"/></svg>
+        <span data-i18n="mode.cinema">Filmes & Séries</span>
+      </a>
+    </div>
     <nav class="side-main">
-      <a href="#/library" data-nav="library" data-tip="Início" data-i18n-tip="nav.home">
+      <a href="#/library" data-mode="anime" data-nav="library" data-tip="Início" data-i18n-tip="nav.home">
         <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/></svg>
         <span data-i18n="nav.home">Início</span>
       </a>
-      <a href="#/calendar" data-nav="calendar" data-tip="Calendário" data-i18n-tip="nav.calendar">
+      <a href="#/calendar" data-mode="anime" data-nav="calendar" data-tip="Calendário" data-i18n-tip="nav.calendar">
         <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/></svg>
         <span data-i18n="nav.calendar">Calendário</span>
       </a>
-      <a href="#/lists" data-nav="lists" data-tip="Biblioteca / Listas" data-i18n-tip="nav.lists_tip">
+      <a href="#/lists" data-mode="anime" data-nav="lists" data-tip="Biblioteca / Listas" data-i18n-tip="nav.lists_tip">
         <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="19" cy="18" r="2"/></svg>
         <span data-i18n="nav.lists">Minhas listas</span>
       </a>
-      <a href="#/discover" data-nav="discover" data-tip="Descobrir" data-i18n-tip="nav.discover">
+      <a href="#/discover" data-mode="anime" data-nav="discover" data-tip="Descobrir" data-i18n-tip="nav.discover">
         <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polygon points="10 10 16 8 14 14 8 16 10 10"/></svg>
         <span data-i18n="nav.discover">Descobrir</span>
       </a>
-      <a href="#/notebook" data-nav="notebook" data-tip="Caderno" data-i18n-tip="nav.notebook">
+      <a href="#/notebook" data-mode="anime" data-nav="notebook" data-tip="Caderno" data-i18n-tip="nav.notebook">
         <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9Z"/></svg>
         <span data-i18n="nav.notebook">Caderno</span>
+      </a>
+      <a href="#/movies" data-mode="cinema" data-nav="movies-home" data-tip="Explorar" data-i18n-tip="movies.nav_explore">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 2.4 7.4H22l-6.2 4.5 2.4 7.4L12 16.8l-6.2 4.5 2.4-7.4L2 9.4h7.6Z"/></svg>
+        <span data-i18n="movies.nav_explore">Explorar</span>
+      </a>
+      <a href="#/movies/discover" data-mode="cinema" data-nav="movies-discover" data-tip="Descobrir" data-i18n-tip="movies.nav_discover">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m16.24 7.76-2.12 6.36-6.36 2.12 2.12-6.36Z"/></svg>
+        <span data-i18n="movies.nav_discover">Descobrir</span>
+      </a>
+      <a href="#/movies/addons" data-mode="cinema" data-nav="movies-addons" data-tip="Addons" data-i18n-tip="movies.nav_addons">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5a2.5 2.5 0 0 1 5 0V6h4a1 1 0 0 1 1 1v4h-1.5a2.5 2.5 0 0 0 0 5H19v4a1 1 0 0 1-1 1h-4v-1.5a2.5 2.5 0 0 0-5 0V21H5a1 1 0 0 1-1-1v-4h1.5a2.5 2.5 0 0 0 0-5H4V7a1 1 0 0 1 1-1h4Z"/></svg>
+        <span data-i18n="movies.nav_addons">Addons</span>
+      </a>
+      <a href="#/movies?type=movie" data-mode="cinema" data-nav="movies-movie" data-tip="Filmes" data-i18n-tip="movies.nav_movies">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 12h20"/></svg>
+        <span data-i18n="movies.nav_movies">Filmes</span>
+      </a>
+      <a href="#/movies?type=tv" data-mode="cinema" data-nav="movies-tv" data-tip="Séries" data-i18n-tip="movies.nav_series">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="m17 2-5 5-5-5"/></svg>
+        <span data-i18n="movies.nav_series">Séries</span>
+      </a>
+      <a href="#/movies/library" data-mode="cinema" data-nav="movies-library" data-tip="Biblioteca Local" data-i18n-tip="movies.nav_library">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+        <span data-i18n="movies.nav_library">Biblioteca</span>
+      </a>
+      <a href="#/movies/notebook" data-mode="cinema" data-nav="movies-notebook" data-tip="Caderno" data-i18n-tip="movies.nav_notebook">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4a2 2 0 0 1 2-2h12v18H7a2 2 0 0 0-2 2Z"/><path d="M5 20V4"/></svg>
+        <span data-i18n="movies.nav_notebook">Caderno</span>
       </a>
       <a href="#/downloads" data-nav="downloads" data-tip="Downloads" data-i18n-tip="nav.downloads">
         <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
         <span data-i18n="nav.downloads">Downloads</span><span class="nbadge" id="dl-badge" hidden></span>
+      </a>
+      <a href="#/remote" data-nav="remote" data-tip="Controle Remoto" data-i18n-tip="nav.remote">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><circle cx="12" cy="17" r="1"/><path d="M10 6h4"/></svg>
+        <span data-i18n="nav.remote">Controle Remoto</span><span class="rm-nav-dot" data-remote-dot hidden aria-hidden="true"></span>
       </a>
       <button class="side-action" id="side-scan-btn" type="button" data-tip="Escanear biblioteca" data-i18n-tip="nav.scan_tip">
         <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
@@ -75,7 +128,7 @@
     </nav>
     <div class="side-foot">
       <nav class="side-bottom">
-        <a href="#/providers" data-nav="providers" data-tip="Provedores" data-i18n-tip="nav.providers">
+        <a href="#/providers" data-mode="anime" data-nav="providers" data-tip="Provedores" data-i18n-tip="nav.providers">
           <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a7.9 7.9 0 0 0 0-6M4.6 9a7.9 7.9 0 0 0 0 6M15.8 18.5a11.5 11.5 0 0 0 0-13M8.2 5.5a11.5 11.5 0 0 0 0 13"/></svg>
           <span data-i18n="nav.providers">Provedores</span>
         </a>
@@ -96,6 +149,10 @@
 
   <header class="topbar">
     <a class="brand brand-mobile" href="#/library" title="Aiyori Hub"><span class="brand-mark"><img class="brand-logo" src="/logo.png" alt="Aiyori Hub"></span></a>
+    <a class="btn ghost mobile-mode-pill" id="mobile-mode-pill" href="#/movies" data-i18n-title="mode.switcher_aria">
+      <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 12h20"/></svg>
+      <span id="mobile-mode-label" data-i18n="mode.cinema_short">Cinema</span>
+    </a>
     <form class="search" id="search-form" role="search">
       <span class="ico">⌕</span>
       <input id="search-input" type="search" placeholder="Buscar obra no AniList…" data-i18n-placeholder="top.search" autocomplete="off" enterkeyhint="search">
@@ -116,19 +173,41 @@
   <main id="view" tabindex="-1" aria-live="polite"></main>
 
   <nav class="bottom-nav" aria-label="Navegação" data-i18n-aria="nav.nav">
-    <a href="#/library" data-nav="library"><span class="ico">⌂</span><span data-i18n="nav.home">Início</span></a>
-    <a href="#/continue" data-nav="continue"><span class="ico">▶</span><span data-i18n="nav.continue">Continuar</span></a>
-    <a href="#/notebook" data-nav="notebook"><span class="ico">★</span><span data-i18n="nav.notebook">Caderno</span></a>
-    <a href="#/downloads" data-nav="downloads"><span class="ico">⬇</span><span data-i18n="nav.downloads">Downloads</span></a>
+    <a href="#/library" data-mode="anime" data-nav="library"><span class="ico">⌂</span><span data-i18n="nav.home">Início</span></a>
+    <a href="#/continue" data-mode="anime" data-nav="continue"><span class="ico">▶</span><span data-i18n="nav.continue">Continuar</span></a>
+    <a href="#/notebook" data-mode="anime" data-nav="notebook"><span class="ico">★</span><span data-i18n="nav.notebook">Caderno</span></a>
+    <a href="#/movies" data-mode="cinema" data-nav="movies-home"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 2.4 7.4H22l-6.2 4.5 2.4 7.4L12 16.8l-6.2 4.5 2.4-7.4L2 9.4h7.6Z"/></svg><span data-i18n="movies.nav_explore">Explorar</span></a>
+    <a href="#/movies?type=movie" data-mode="cinema" data-nav="movies-movie"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 12h20"/></svg><span data-i18n="movies.nav_movies">Filmes</span></a>
+    <a href="#/movies?type=tv" data-mode="cinema" data-nav="movies-tv"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="m17 2-5 5-5-5"/></svg><span data-i18n="movies.nav_series">Séries</span></a>
+    <a href="#/downloads" data-nav="downloads"><span class="ico">⬇</span><span data-i18n="nav.downloads">Downloads</span><span class="nbadge" id="dl-badge-mob" hidden></span></a>
     <button type="button" id="more-btn" data-nav="more" aria-expanded="false" aria-controls="more-sheet"><span class="ico">⋯</span><span data-i18n="nav.more">Mais</span></button>
   </nav>
   <div class="sheet-scrim" id="more-sheet" hidden>
     <div class="sheet more-sheet" role="dialog" aria-label="Mais opções" data-i18n-aria="nav.more_opts">
       <div class="sheet-grip" aria-hidden="true"></div>
-      <a href="#/calendar"><span class="ico">📅</span><span data-i18n="nav.calendar">Calendário</span></a>
-      <a href="#/discover"><span class="ico">✦</span><span data-i18n="nav.discover">Descobrir</span></a>
-      <a href="#/lists"><span class="ico">☰</span><span data-i18n="nav.lists">Minhas listas</span></a>
-      <a href="#/providers"><span class="ico">⌁</span><span data-i18n="nav.providers">Provedores</span></a>
+      <div class="app-switcher mobile-switcher" role="navigation" aria-label="Alternar modo" data-i18n-aria="mode.switcher_aria">
+        <a class="app-sw-btn active" href="#/library" data-app-switch="anime">
+          <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          <span data-i18n="mode.anime">Animes</span>
+        </a>
+        <a class="app-sw-btn" href="#/movies" data-app-switch="cinema">
+          <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 9h5M2 15h5M17 9h5M17 15h5"/></svg>
+          <span data-i18n="mode.cinema">Filmes & Séries</span>
+        </a>
+      </div>
+      <a href="#/movies" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 2.4 7.4H22l-6.2 4.5 2.4 7.4L12 16.8l-6.2 4.5 2.4-7.4L2 9.4h7.6Z"/></svg><span data-i18n="movies.nav_explore">Explorar</span></a>
+      <a href="#/movies?type=movie" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 12h20"/></svg><span data-i18n="movies.nav_movies">Filmes</span></a>
+      <a href="#/movies?type=tv" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="m17 2-5 5-5-5"/></svg><span data-i18n="movies.nav_series">Séries</span></a>
+      <a href="#/movies/discover" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m16.24 7.76-2.12 6.36-6.36 2.12 2.12-6.36Z"/></svg><span data-i18n="movies.nav_discover">Descobrir</span></a>
+      <a href="#/movies/addons" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5a2.5 2.5 0 0 1 5 0V6h4a1 1 0 0 1 1 1v4h-1.5a2.5 2.5 0 0 0 0 5H19v4a1 1 0 0 1-1 1h-4v-1.5a2.5 2.5 0 0 0-5 0V21H5a1 1 0 0 1-1-1v-4h1.5a2.5 2.5 0 0 0 0-5H4V7a1 1 0 0 1 1-1h4Z"/></svg><span data-i18n="movies.nav_addons">Addons</span></a>
+      <a href="#/movies/library" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span data-i18n="movies.nav_library">Biblioteca</span></a>
+      <a href="#/movies/notebook" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4a2 2 0 0 1 2-2h12v18H7a2 2 0 0 0-2 2Z"/><path d="M5 20V4"/></svg><span data-i18n="movies.nav_notebook">Caderno</span></a>
+      <a href="#/calendar" data-mode="anime"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/></svg><span data-i18n="nav.calendar">Calendário</span></a>
+      <a href="#/discover" data-mode="anime"><span class="ico">✦</span><span data-i18n="nav.discover">Descobrir</span></a>
+      <a href="#/lists" data-mode="anime"><span class="ico">☰</span><span data-i18n="nav.lists">Minhas listas</span></a>
+      <a href="#/offline" data-mode="anime"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M12 8v7M9 12l3 3 3-3"/></svg><span data-i18n="off.list_title">Baixados no aparelho</span></a>
+      <a href="#/remote"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><circle cx="12" cy="17" r="1"/><path d="M10 6h4"/></svg><span data-i18n="nav.remote">Controle Remoto</span><span class="rm-nav-dot" data-remote-dot hidden aria-hidden="true"></span></a>
+      <a href="#/providers" data-mode="anime"><span class="ico">⌁</span><span data-i18n="nav.providers">Provedores</span></a>
       <a href="#/settings"><span class="ico">⚙</span><span data-i18n="nav.settings">Configurações</span></a>
     </div>
   </div>
@@ -157,6 +236,7 @@
     <div class="pl-top">
       <button class="pl-btn pl-exit" id="pl-close" type="button" title="Sair do episódio (Esc)" aria-label="Sair do episódio (Esc)" data-i18n-title="p.exit" data-i18n-aria="p.exit"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg></button>
       <div class="pl-title"><span id="pl-title"></span><div class="pl-epline"><b id="pl-ep"></b><span id="pl-sub"></span></div></div>
+      <button class="btn ghost pl-keep" id="pl-keep" type="button" data-i18n="movies.keep" hidden>Manter na biblioteca</button>
     </div>
     <div class="pl-bottom" id="pl-bottom">
       <div class="pl-bar" id="pl-bar" role="slider" tabindex="0" aria-label="Posição no vídeo" data-i18n-aria="pl.seek" aria-valuemin="0">
@@ -168,6 +248,7 @@
         <button class="pl-btn" id="pl-play" type="button" title="Reproduzir/pausar (Espaço)" aria-label="Reproduzir/pausar (Espaço)" data-i18n-title="pl.play" data-i18n-aria="pl.play"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="i-play" d="M7 4.5v15l13-7.5z"/><path class="i-pause" d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg></button>
         <button class="pl-btn" id="pl-prevep" type="button" title="Episódio anterior (B)" aria-label="Episódio anterior (B)" data-i18n-title="pl.prev" data-i18n-aria="pl.prev"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>
         <button class="pl-btn" id="pl-nextep" type="button" title="Próximo episódio (N)" aria-label="Próximo episódio (N)" data-i18n-title="pl.next" data-i18n-aria="pl.next"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
+        <span class="pl-next-status" id="pl-next-status" hidden aria-live="polite"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10m0 0-4-4m4 4 4-4M5 19h14"/></svg><span id="pl-next-status-text"></span></span>
         <div class="pl-volume"><button class="pl-btn" id="pl-mute" type="button" title="Volume / mudo (M)" aria-label="Volume / mudo (M)" data-i18n-title="pl.mute" data-i18n-aria="pl.mute"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="i-wave" d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/><path class="i-mute" d="m16 9 6 6m0-6-6 6"/></svg></button><input id="pl-vol" type="range" min="0" max="1" step="0.05" aria-label="Volume" data-i18n-aria="pl.volume"></div>
         <span class="pl-time" id="pl-time">00:00 / 00:00</span>
         <span class="pl-gap"></span>
@@ -189,12 +270,13 @@
       </div>
     </div>
     <div class="pl-note" id="pl-note" hidden></div>
+    <div class="pl-next-toast" id="pl-next-toast" hidden role="status" aria-live="polite"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10m0 0-4-4m4 4 4-4M5 19h14"/></svg><span id="pl-next-toast-text"></span></div>
     <div class="pl-shadow-badge" id="pl-shadow" hidden aria-live="polite"></div>
     <div class="pl-scrim" id="pl-scrim" hidden></div>
     <div class="popover glass" id="pl-pop" hidden role="dialog" aria-label="Explicação" data-i18n-aria="pl.explain">
       <div class="sheet-grip" aria-hidden="true"></div>
       <div class="pop-head"><b id="pop-word"></b>
-        <span class="pop-tools"><button class="icon" id="pop-speak" type="button" title="Ouvir pronúncia" aria-label="Ouvir pronúncia" data-i18n-title="pl.speak" data-i18n-aria="pl.speak">🔊</button><button class="icon" id="pop-close" type="button" title="Fechar" aria-label="Fechar" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button></span></div>
+        <span class="pop-tools"><button class="icon" id="pop-speak" type="button" title="Ouvir pronúncia" aria-label="Ouvir pronúncia" data-i18n-title="pl.speak" data-i18n-aria="pl.speak"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/></svg></button><button class="icon" id="pop-close" type="button" title="Fechar" aria-label="Fechar" data-i18n-title="common.close" data-i18n-aria="common.close">✕</button></span></div>
       <div id="pop-body" class="pop-body"></div>
       <div class="pop-actions">
         <button class="btn" id="pop-save" type="button" data-i18n="pl.save">★ Salvar no Caderno</button>

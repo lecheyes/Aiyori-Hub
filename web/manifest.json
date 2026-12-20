@@ -1,6 +1,7 @@
 {
   "name": "Aiyori Hub",
   "short_name": "Aiyori Hub",
+  "id": "/",
   "description": "Central de anime e estudo de idiomas com legendas interativas",
   "start_url": "/",
   "scope": "/",

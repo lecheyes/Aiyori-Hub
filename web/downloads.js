@@ -25,11 +25,17 @@ const checkRow = (input, text) => h('label', { class: 'inline' }, input, h('span
 
 // ---------- downloads ----------
 async function refreshDlBadge() {
-  const b = document.getElementById('dl-badge');
   try {
     const d = await api('/api/downloads');
-    b.textContent = d.active ? String(d.active) : '';
-    b.hidden = !d.active;
+    for (const id of ['dl-badge', 'dl-badge-mob']) {
+      const b = document.getElementById(id);
+      if (b) {
+        b.textContent = d.active ? String(d.active) : '';
+        b.hidden = !d.active;
+      }
+    }
+    // download iniciado por uma ação: o badge passa logo ao ritmo rápido
+    if (d.active && !dlBadgeFast && typeof dlBadgeSchedule === 'function') dlBadgeSchedule(d);
     return d;
   } catch { return null; }
 }
@@ -87,7 +93,7 @@ function dlCard(it, refresh) {
   const acts = [];
   if (finished && it.file_id) acts.push(h('button', { class: 'btn primary', type: 'button', text: T('a.study'), onclick: () => openPlayer(it.file_id) }));
   if (it.status === 'choose') acts.push(h('button', { class: 'btn primary', type: 'button', text: T('dl.choose_files'), onclick: () => chooseFiles(it, refresh) }));
-  if (it.status === 'downloading' || it.status === 'metadata') acts.push(act(`⏸ ${T('dl.pause')}`, 'pause'));
+  if (it.status === 'downloading' || it.status === 'metadata') acts.push(act(`❚❚ ${T('dl.pause')}`, 'pause'));
   if (['paused', 'interrupted'].includes(it.status)) acts.push(act(`▶ ${T('dl.resume')}`, 'resume'));
   if (['error', 'canceled'].includes(it.status)) acts.push(act(`↻ ${T('dl.retry')}`, 'resume'));
   if (['metadata', 'choose', 'downloading', 'paused'].includes(it.status)) acts.push(act(`✕ ${T('common.cancel')}`, 'cancel'));
@@ -251,7 +257,47 @@ const catTag = (tag) => {
   return k ? catText(k, tag) : tag;
 };
 
-async function viewProviders(view) {
+const ANIME_MODE_LS = 'aiyori-hub-anime-addon-mode';
+const animeAddonMode = () => { try { return localStorage.getItem(ANIME_MODE_LS) === 'aria2' ? 'aria2' : 'stream'; } catch { return 'stream'; } };
+
+/** Aba "Addons" de #/providers (só Animes). Em aparelho pareado a lista é 403: devolve null e não há abas. */
+async function animeAddonsPane() {
+  let list;
+  try { list = (await api('/api/anime/addons')).addons; } catch { return null; }
+  const mode = h('select', { id: 'anime-addon-mode' }, h('option', { value: 'stream', text: T('movies.mode_stream') }),
+    h('option', { value: 'aria2', text: T('movies.mode_download') }));
+  mode.value = animeAddonMode();
+  mode.addEventListener('change', () => { try { localStorage.setItem(ANIME_MODE_LS, mode.value); } catch { /* sem storage */ } });
+  const rows = h('div', { class: 'provs' });
+  const url = h('input', { type: 'text', id: 'anime-addon-url', placeholder: 'https://…/manifest.json  ·  stremio://…', spellcheck: 'false', autocomplete: 'off' });
+  const act = async (path, opts) => {
+    try { list = (await api(`/api/anime/addons${path}`, opts)).addons; draw(); return true; }
+    catch (e) { toast(e.message, 'bad'); return false; }
+  };
+  const draw = () => put(rows, list.length ? list.map((a) => {
+    const toggle = h('input', { type: 'checkbox' });
+    toggle.checked = a.enabled;
+    toggle.addEventListener('change', () => act(`/${a.id}`, { method: 'PATCH', body: { enabled: toggle.checked } }));
+    return h('div', { class: 'prov glass' },
+      h('div', { class: 'prov-head' }, h('b', { text: a.name }), a.resources.map((r) => chip(r)), checkRow(toggle, T('dl.active'))),
+      h('div', { class: 'muted prov-url', text: a.host }),
+      h('div', { class: 'inline' }, h('button', { class: 'btn ghost', type: 'button', text: T('a.remove'),
+        onclick: () => act(`/${a.id}`, { method: 'DELETE' }) })));
+  }) : h('div', { class: 'empty glass', text: T('anime_addons.none') }));
+  const add = async () => {
+    if (url.value.trim() && await act('', { method: 'POST', body: { url: url.value.trim() } })) url.value = '';
+  };
+  url.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
+  draw();
+  return h('section', { class: 'anime-addons', id: 'anime-addons' },
+    h('h3', { text: T('anime_addons.title') }),
+    h('p', { class: 'muted', text: T('anime_addons.note') }),
+    h('div', { class: 'field' }, h('label', { text: T('movies.mode_label') }), mode),
+    h('div', { class: 'inline' }, url, h('button', { class: 'btn primary', type: 'button', id: 'anime-addon-add', text: T('anime_addons.add'), onclick: add })),
+    rows);
+}
+
+async function viewProviders(view, queryParams) {
   setBackdrop(null);
   const d = await api('/api/providers');
   const listEl = h('div', { class: 'provs' });
@@ -425,8 +471,7 @@ async function viewProviders(view) {
   };
   render(d.providers);
   renderCatalog((await api('/api/providers/catalog')).items);
-  put(view,
-    h('h2', { text: T('dl.providers_title') }),
+  const provPane = [
     h('p', { class: 'muted', text: T('dl.providers_sub') }),
     h('h3', { class: 'sec', text: T('dl.catalog') }), catEl,
     h('h3', { class: 'sec', text: T('dl.yours') }), listEl,
@@ -434,7 +479,12 @@ async function viewProviders(view) {
     h('div', { class: 'panel glass' }, h('h3', { text: T('dl.import') }),
       h('div', { class: 'inline' }, impUrl, impBtn,
         h('button', { class: 'btn ghost', type: 'button', text: T('dl.json_file'), onclick: () => file.click() }), file)),
-    advanced);
+    advanced];
+  const addons = await animeAddonsPane();
+  put(view, h('h2', { text: T('dl.providers_title') }), addons
+    ? settingsTabs([['providers', 'anime_addons.tab_providers', provPane], ['addons', 'anime_addons.tab_addons', [addons]]],
+      (queryParams && queryParams.get('tab')) || (location.hash.includes('add') && !location.hash.includes('addons') ? 'providers' : ''), 'aiyori-hub-provtab')
+    : h('div', {}, provPane));
   if (location.hash.includes('add')) form.scrollIntoView({ block: 'center' });
 }
 
@@ -473,6 +523,7 @@ function parseReleaseTags(raw) {
   return tags;
 }
 
+let activeSearchEp = null;   // um só listener 'aiyori:search-ep' vivo (não prende telas antigas)
 function mediaSources(m, files) {
   const box = h('section', { class: 'sources', id: 'sources' });
   const epIn = h('input', { id: 'src-ep', class: 'ep-in', type: 'number', min: '0', max: '9999', placeholder: T('dl.ph_all') });
@@ -484,6 +535,7 @@ function mediaSources(m, files) {
   const noPack = h('input', { id: 'src-nopack', type: 'checkbox' });
   const batchBar = h('div', { class: 'batch-bar glass', id: 'src-batch-bar', hidden: true });
   const results = h('div', { class: 'src-results' });
+  const addonBox = h('div', { class: 'src-results src-addons' });
   const grid = h('div', { class: 'ep-grid' });
   const local = new Map();
   files.forEach((f) => { if (f.episode != null && !local.has(f.episode)) local.set(f.episode, f); });
@@ -501,6 +553,11 @@ function mediaSources(m, files) {
     const selectedEp = epIn.value !== '' ? Number(epIn.value) : null;
     const active = new Map(dls.filter((x) => x.anilist_id === m.id && x.episode_number != null && DL_ACTIVE.has(x.status))
       .map((x) => [x.episode_number, x]));
+    // o poll de 3 s chamava isto com o mesmo estado: até 500 botões recriados a cada volta. Só reconstrói
+    // quando algo visível muda (total, seleção, status/% de algum episódio em download).
+    const sig = `${total}|${selectedEp}|${[...active].map(([n, d]) => `${n}:${d.status}:${Math.round((d.progress || 0) * 100)}`).join(',')}`;
+    if (sig === grid._sig) return;
+    grid._sig = sig;
     put(grid, Array.from({ length: total }, (_, i) => i + 1).map((n) => {
       const f = local.get(n);
       const d = active.get(n);
@@ -536,8 +593,13 @@ function mediaSources(m, files) {
       && (x.status === 'ready' || x.status === 'downloaded') && !files.some((f) => f.id === x.file_id));
     done.forEach((x) => DONE_SEEN.add(x.id));
     if (done.length) { route(); return; }      // episódio novo na biblioteca: recarrega a página
-    if (busy) pollTimer = setTimeout(() => { if (box.isConnected) loadDls(); }, 3000);
+    if (busy) pollTimer = setTimeout(function again() {
+      if (!box.isConnected) return;
+      if (document.hidden) { pollTimer = setTimeout(again, 3000); return; }   // aba oculta: sem rede nem DOM
+      loadDls();
+    }, 3000);
   };
+  if (window.AiyoriHub && window.AiyoriHub.viewScope) window.AiyoriHub.viewScope.onAbort(() => clearTimeout(pollTimer));
 
   async function download(r, btn, mode) {
     btn.disabled = true;
@@ -686,12 +748,42 @@ function mediaSources(m, files) {
             : (r.episode != null ? h('span', { class: 'tbadge ep', text: `Ep. ${r.episode}` }) : null)),
         h('div', { class: 'muted src-raw', text: r.title }),
         h('div', { class: 'src-meta-row' },
+          r.audio_badge ? h('span', { class: `tbadge audio audio-${String(r.audio_badge).toLowerCase().includes('pt') ? 'pt' : (String(r.audio_badge).toLowerCase().includes('dual') ? 'dual' : (String(r.audio_badge).toLowerCase().includes('en') ? 'en' : 'ja'))}`, text: r.audio_badge }) : null,
           r.resolution ? h('span', { class: `tbadge res ${resCls}`, text: r.resolution }) : null,
           extraTags.map(([lbl, kind]) => h('span', { class: `tbadge ${kind}`, text: lbl })),
           h('span', { class: 'src-stat', text: fmtSize(r.size) }),
           h('span', { class: `src-seeds ${seedCls}`, text: `▲ ${r.seeders ?? 0} seed${r.seeders === 1 ? '' : 's'}` }),
           h('span', { class: 'src-prov-lbl', text: provs.join(' · ') }))),
       h('div', { class: 'src-acts' }, ext, acts));
+  };
+  const addonRow = (s) => {
+    const first = animeAddonMode();
+    const dl = h('button', { class: `btn ${first === 'aria2' ? 'primary' : 'ghost'}`, type: 'button', text: T('dl.download') });
+    dl.addEventListener('click', async () => {
+      dl.disabled = true;
+      try {
+        const res = await api('/api/cinema/download', { method: 'POST', body: { token: s.token } });
+        toast(REUSED_MSG[res.reused] || T('dl.started'), 'ok');
+        refreshDlBadge();
+        loadDls();
+      } catch (e) { toast(e.message, 'bad'); dl.disabled = false; }
+    });
+    return h('div', { class: 'src glass' },
+      h('div', { class: 'src-main' },
+        h('div', { class: 'src-top' }, h('span', { class: 'tbadge', text: 'Addon' }), h('b', { class: 'src-ttl', text: s.name || s.addon })),
+        h('div', { class: 'muted src-raw', text: s.filename || s.title }),
+        h('div', { class: 'src-meta-row' }, s.size ? h('span', { class: 'src-stat', text: fmtSize(s.size) }) : null,
+          h('span', { class: 'src-prov-lbl', text: s.addon }))),
+      h('div', { class: 'src-acts' },
+        h('button', { class: `btn ${first === 'stream' ? 'primary' : 'ghost'}`, type: 'button', 'data-watch': '', text: T('movies.watch_now'),
+          onclick: () => window.AiyoriCinema.watch(s.token) }), dl));
+  };
+  const renderAddons = (data) => {
+    if (!data || !data.addon_count) { put(addonBox); return; }
+    const rows = data.addons.flatMap((g) => [g.error ? h('div', { class: 'dl-err', text: `${g.addon}: ${window.tErr(g.error)}` }) : null,
+      ...g.streams.map(addonRow)]).filter(Boolean);
+    const hint = epIn.value === '' && m.format !== 'MOVIE' ? T('anime_addons.pick_ep') : T('dl.none_found');
+    put(addonBox, h('h3', { text: T('anime_addons.sources') }), rows.length ? rows : h('p', { class: 'muted', text: hint }));
   };
   const render = () => {
     if (!last) return;
@@ -704,13 +796,17 @@ function mediaSources(m, files) {
   async function search() {
     batchBar.hidden = true;
     pendingConfirmAll = null;
+    put(addonBox);
     put(results, h('div', { class: 'loading' }, h('span', { class: 'spin' }), T('dl.searching')));
     const params = new URLSearchParams();
     if (epIn.value !== '') params.set('episode', String(Number(epIn.value)));
     try {
       last = await api(`/api/media/${m.id}/sources?${params}`);
+      renderAddons(last);
       if (!last.providers) {
+        const only = last.addon_count;   // sem Provider, mas com addons: não manda configurar nada
         last = null;
+        if (only) { put(results); return; }
         put(results, h('div', { class: 'empty glass' }, h('p', { text: T('dl.no_active_provider') }),
           h('a', { class: 'btn primary', href: '#/providers', text: T('dl.enable_provider') })));
         return;
@@ -721,11 +817,13 @@ function mediaSources(m, files) {
   for (const el of [qual, prov, noSeed, noPack]) el.addEventListener('change', render);
   epIn.addEventListener('input', renderGrid);
   const onSearchEp = (e) => {            // vindo da grade rica de episódios (card/⋮): filtra e busca
-    if (!box.isConnected) { document.removeEventListener('aiyori:search-ep', onSearchEp); return; }
+    if (!box.isConnected) { document.removeEventListener('aiyori:search-ep', onSearchEp); if (activeSearchEp === onSearchEp) activeSearchEp = null; return; }
     epIn.value = String(e.detail.episode);
     renderGrid();
     search();
   };
+  if (activeSearchEp) document.removeEventListener('aiyori:search-ep', activeSearchEp);
+  activeSearchEp = onSearchEp;
   document.addEventListener('aiyori:search-ep', onSearchEp);
   epIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') search(); });
   api('/api/providers').then((d) => {
@@ -752,7 +850,8 @@ function mediaSources(m, files) {
       pillCheck(noPack, T('dl.no_packs')),
       h('button', { class: 'btn primary', type: 'button', id: 'src-search', text: T('dl.search_releases'), onclick: search })),
     batchBar,
-    results);
+    results,
+    addonBox);
   loadDls();
   return box;
 }
@@ -763,20 +862,78 @@ function downloadsSettings(cfg, st) {
     placeholder: cfg.library.paths[0] ? T('dl.default_path', { path: cfg.library.paths[0] }) : T('dl.default_dir') });
   const pre = h('input', { id: 'cfg-dl-pre', type: 'checkbox' });
   pre.checked = cfg.downloads.pretranslate !== false;
+  const autoNext = h('input', { id: 'cfg-dl-autonext', type: 'checkbox' });
+  autoNext.checked = !!cfg.downloads.auto_next_enabled;
+  const bwOpts = [['1500K', '1.5 MB/s'], ['3000K', '3 MB/s'], ['5000K', '5 MB/s'], ['0', T('dl.bw_unlimited')]];
+  const bwLimit = h('select', { id: 'cfg-dl-autonext-limit' },
+    bwOpts.map(([v, text]) => h('option', { value: v, text })));
+  bwLimit.value = cfg.downloads.auto_next_stream_limit || '1500K';
+  const syncAuto = () => { bwLimit.disabled = !autoNext.checked; };
+  autoNext.addEventListener('change', syncAuto);
+  syncAuto();
+  const prefRes = h('select', { id: 'cfg-dl-pref-res' },
+    ['2160p', '1080p', '720p', '480p'].map((v) => h('option', { value: v, text: v })));
+  prefRes.value = cfg.downloads.preferred_resolution || '1080p';
+  const prefGroups = h('input', { id: 'cfg-dl-pref-groups', type: 'text', spellcheck: 'false',
+    value: (cfg.downloads.preferred_groups || []).join(', '), placeholder: T('dl.pref_groups_ph') });
+  const audioPrefOpts = [
+    ['any', T('dl.audio_any')],
+    ['ja', T('dl.audio_ja')],
+    ['dual', T('dl.audio_dual')],
+    ['en', T('dl.audio_en')],
+    ['pt-br', T('dl.audio_ptbr')],
+  ];
+  const audioPref = h('select', { id: 'cfg-audio-pref' },
+    audioPrefOpts.map(([v, text]) => h('option', { value: v, text })));
+  audioPref.value = cfg.audio_preference || 'any';
   const a = (st.downloaders || []).find((x) => x.id === 'aria2') || {};
   const el = h('div', { class: 'panel glass' }, h('h3', { text: T('dl.downloads') }),
     h('div', { class: 'field' }, h('label', { text: T('dl.downloads_dir') }), dir,
       h('small', { text: T('dl.dir_help') })),
+    h('div', { class: 'field' }, h('label', { text: T('dl.pref_res') }), prefRes),
+    h('div', { class: 'field' }, h('label', { text: T('dl.audio_pref') }), audioPref,
+      h('small', { text: T('dl.audio_pref_d') })),
+    h('div', { class: 'field' }, h('label', { text: T('dl.pref_groups') }), prefGroups),
     checkRow(pre, T('dl.pretranslate')),
+    checkRow(autoNext, T('dl.auto_next')),
+    h('small', { class: 'muted', text: T('dl.auto_next_d') }),
+    h('div', { class: 'field' }, h('label', { text: T('dl.auto_next_limit') }), bwLimit,
+      h('small', { text: T('dl.auto_next_limit_d') })),
     h('div', { class: `status ${a.available ? 'ok' : 'off'}` }, h('span', { class: 'dot' }),
       h('span', { text: a.available ? (a.running ? T('dl.aria_running') : T('dl.aria_found')) : T('dl.aria_missing') })),
     a.available ? null : h('small', { class: 'muted', text: a.hint }),
     h('p', { class: 'muted', text: T('dl.search_providers', { list: st.providers.length ? st.providers.map((p) => catName(p)).join(', ') : T('dl.none') }) },
       h('a', { href: '#/providers', text: T('dl.manage') })));
-  return { el, value: () => ({ dir: dir.value.trim(), pretranslate: pre.checked }) };
+  return {
+    el,
+    audioPref: () => audioPref.value,
+    value: () => ({
+      dir: dir.value.trim(),
+      pretranslate: pre.checked,
+      auto_next_enabled: autoNext.checked,
+      auto_next_stream_limit: bwLimit.value,
+      preferred_resolution: prefRes.value,
+      preferred_groups: prefGroups.value.split(',').map((g) => g.trim()).filter(Boolean),
+    }),
+  };
 }
 
+// Badge: 5 s com download ativo, 20 s em repouso; nada com a aba oculta (volta ao ficar visível).
+let dlBadgeTimer = 0;
+let dlBadgeFast = false;
+function dlBadgeSchedule(d) {
+  clearTimeout(dlBadgeTimer);
+  if (document.hidden) return;
+  dlBadgeFast = !!(d && d.active);
+  dlBadgeTimer = setTimeout(dlBadgeTick, dlBadgeFast ? 5000 : 20000);
+}
+async function dlBadgeTick() {
+  clearTimeout(dlBadgeTimer);
+  if (document.hidden) return;
+  dlBadgeSchedule(await refreshDlBadge());
+}
 document.addEventListener('DOMContentLoaded', () => {
-  refreshDlBadge();
-  setInterval(refreshDlBadge, 5000);
+  dlBadgeTick();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) dlBadgeTick(); });
+  window.addEventListener('hashchange', () => { if (location.hash.startsWith('#/downloads')) dlBadgeTick(); });
 });

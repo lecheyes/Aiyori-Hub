@@ -28,10 +28,14 @@ async function api(path, opts = {}) {
   const init = { method: opts.method || 'GET', headers: {} };
   if (opts.keepalive) init.keepalive = true;          // sobrevive ao fechar a aba (ex.: salvar posição do vídeo)
   if (opts.body !== undefined) { init.body = JSON.stringify(opts.body); init.headers['Content-Type'] = 'application/json'; }
-  const r = await fetch(path, init);
+  let r;
+  try { r = await fetch(path, init); } catch { throw new Error(T('a.offline')); }   // sem resposta: Hub fechado/reiniciando
   let data = null;
   try { data = await r.json(); } catch { /* corpo vazio */ }
-  if (!r.ok) throw new Error((data && data.detail) || `HTTP ${r.status}`);
+  if (r.status === 401 && data && typeof data.detail === 'string' && /pareado/i.test(data.detail)) {
+    location.assign('/pair');
+  }
+  if (!r.ok) throw new Error(window.tErr(data && data.detail) || `HTTP ${r.status}`);
   return data;
 }
 
@@ -45,7 +49,10 @@ const title = (m) => (m && m.title && (m.title.english || m.title.romaji || m.ti
 const cover = (m) => m && m.coverImage && (m.coverImage.extraLarge || m.coverImage.large);
 const plain = (s) => (s || '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').replace(/\n{3,}/g, '\n\n').trim();
 const fmtTime = (s) => { s = Math.floor(s || 0); const m = Math.floor(s / 60); return `${Math.floor(m / 60) ? Math.floor(m / 60) + ':' : ''}${String(m % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
-const FORMAT = { TV: 'TV', TV_SHORT: 'TV curta', MOVIE: 'Filme', OVA: 'OVA', ONA: 'ONA', SPECIAL: 'Especial', MUSIC: 'Música' };
+// Formatos AniList: siglas universais fixas; o resto traduzido na hora (segue o idioma da interface)
+const FORMAT_KEYS = { TV_SHORT: 'a.tv_short', MOVIE: 'a.movie', SPECIAL: 'a.special', MUSIC: 'a.music' };
+const FORMAT = new Proxy({ TV: 'TV', OVA: 'OVA', ONA: 'ONA', TV_SHORT: '', MOVIE: '', SPECIAL: '', MUSIC: '' },
+  { get: (o, k) => (FORMAT_KEYS[k] ? T(FORMAT_KEYS[k]) : o[k]) });
 const STATUS_KEYS = { RELEASING: 'a.releasing', FINISHED: 'a.finished', NOT_YET_RELEASED: 'a.soon', CANCELLED: 'a.canceled', HIATUS: 'a.hiatus' };
 const SEASON_KEYS = { WINTER: 'a.winter', SPRING: 'a.spring', SUMMER: 'a.summer', FALL: 'a.fall' };
 const statusLabel = (s) => (STATUS_KEYS[s] ? T(STATUS_KEYS[s]) : '');
@@ -195,8 +202,19 @@ const calSvgIcon = () => svgIcon([
   ['path', { d: 'M8 2v4M16 2v4M3 10h18' }],
 ]);
 
-function setBackdrop(url) {
+const speakSvgIcon = () => {
+  const s = svgIcon([
+    ['path', { d: 'M4 9v6h4l5 4V5L8 9z' }],
+    ['path', { d: 'M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12' }],
+  ]);
+  s.setAttribute('class', 'ico-svg');
+  return s;
+};
+
+/** `mode` é o modo de quem pede: uma tela lenta do outro modo (já abandonada) não pinta o fundo da atual. */
+function setBackdrop(url, mode = 'anime') {
   const b = document.getElementById('backdrop');
+  if ((mode === 'cinema') !== (document.documentElement.dataset.appMode === 'cinema')) return;
   if (url) { b.style.backgroundImage = `url("${url.replace(/"/g, '')}")`; b.classList.add('on'); }
   else b.classList.remove('on');
 }
@@ -218,7 +236,7 @@ function progressBar(pct, cls = 'bar') {
 
 /** Imagem que só aparece quando termina de carregar (fade sobre o skeleton). */
 function fadeImg(attrs) {
-  const img = h('img', { ...attrs, loading: attrs.loading || 'lazy' });
+  const img = h('img', { ...attrs, loading: attrs.loading || 'lazy', decoding: attrs.decoding || 'async' });
   const done = () => img.classList.add('in');
   img.addEventListener('load', done, { once: true });
   img.addEventListener('error', done, { once: true });
@@ -274,7 +292,9 @@ const HoverPreview = (() => {
     lastMediaId = null;
     isOpen = false;
     warmUntil = 0;
-    if (box) { box.classList.remove('show'); box.hidden = true; }
+    // Só toca no DOM se estiver visível: chamado a cada evento de scroll, uma escrita
+    // redundante invalidava o estilo e forçava recálculo síncrono por quadro.
+    if (box && !box.hidden) { box.classList.remove('show'); box.hidden = true; }
   }
 
   function scheduleHide() {
@@ -487,12 +507,8 @@ function createCarousel(track, opts = {}) {
   right.addEventListener('click', () => scrollByPage(1));
   track.addEventListener('scroll', sync, { passive: true });
   enableDragScroll(track, { onScroll: sync });
-  if (typeof ResizeObserver === 'function') {
-    const ro = new ResizeObserver(sync);
-    ro.observe(track);
-  } else {
-    window.addEventListener('resize', () => { if (wrap.isConnected) sync(); }, { passive: true });
-  }
+  if (typeof ResizeObserver === 'function') viewScope.observe(new ResizeObserver(sync)).observe(track);
+  else viewScope.on(window, 'resize', () => { if (wrap.isConnected) sync(); }, { passive: true });
   return { wrap, sync };
 }
 
@@ -539,8 +555,9 @@ function cwCard(item) {
   const f = item.file; const m = item.media;
   const pct = f.duration ? Math.min(100, (f.position / f.duration) * 100) : 0;
   const img = m && (m.bannerImage || cover(m));
-  return h('div', { class: 'cw', tabindex: '0', role: 'button', onclick: () => openPlayer(f.id),
-    onkeydown: (e) => { if (e.key === 'Enter') openPlayer(f.id); } },
+  const open = () => (item.stream ? go(`#/media/${m.id}?tab=src`) : openPlayer(f.id));   // streaming: escolher a fonte de novo
+  return h('div', { class: 'cw', tabindex: '0', role: 'button', onclick: open,
+    onkeydown: (e) => { if (e.key === 'Enter') open(); } },
     h('div', { class: 'cw-media' },
       img ? fadeImg({ src: img, alt: '' }) : h('div', { class: 'cw-ph', text: '▶' }),
       h('span', { class: 'cw-play', 'aria-hidden': 'true', text: '▶' })),
@@ -625,9 +642,9 @@ function heroCarousel(slides, quickPill) {
   function resetTimer() {
     clearInterval(timer);
     if (slides.length <= 1 || reducedMotion()) return;
-    timer = setInterval(() => {
+    timer = viewScope.interval(() => {
       if (!hero.isConnected) { clearInterval(timer); return; }
-      if (!paused) select((idx + 1) % slides.length, false);
+      if (!paused && !document.hidden) select((idx + 1) % slides.length, false);
     }, 7000);
   }
 
@@ -647,206 +664,6 @@ function heroCarousel(slides, quickPill) {
   return hero;
 }
 
-function trendingCarouselSection(disc) {
-  let activeGenre = 'Todos';
-  let seq = 0;
-  const track = h('div', { class: 'trend-row' });
-  const pagesEl = h('div', { class: 'car-pages', 'aria-label': T('a.carousel_pages') });
-  const ind = h('span', { class: 'genre-pill-ind no-anim', 'aria-hidden': 'true' });
-  const gTrack = h('div', { class: 'genre-track', role: 'tablist', 'aria-label': T('a.filter_genre') }, ind);
-  const gLeft = h('button', { class: 'genre-arrow left', type: 'button', 'aria-label': T('a.genres_prev'), text: '‹' });
-  const gRight = h('button', { class: 'genre-arrow right', type: 'button', 'aria-label': T('a.genres_more'), text: '›' });
-  const gWrap = h('div', { class: 'genre-bar-wrap' }, gLeft, gTrack, gRight);
-
-  const syncPages = () => {
-    const vw = Math.max(1, track.clientWidth);
-    const maxS = Math.max(0, track.scrollWidth - vw);
-    const count = maxS <= 6 ? 1 : Math.max(2, Math.min(8, Math.ceil(track.scrollWidth / vw)));
-    const active = maxS <= 0 ? 0 : Math.min(count - 1, Math.round((track.scrollLeft / maxS) * (count - 1)));
-    if (count <= 1) { put(pagesEl); return; }
-    put(pagesEl, Array.from({ length: count }, (_, i) => h('button', {
-      class: `car-page-bar${i === active ? ' on' : ''}`, type: 'button',
-      'aria-label': T('a.page', { n: i + 1 }),
-      onclick: () => {
-        const target = count <= 1 ? 0 : (i === count - 1 ? maxS : (i / (count - 1)) * maxS);
-        track.scrollTo({ left: target, behavior: reducedMotion() ? 'auto' : 'smooth' });
-      },
-    })));
-  };
-
-  const car = createCarousel(track, { onSync: syncPages });
-
-  const syncGenreScroll = () => {
-    gWrap.classList.toggle('can-left', gTrack.scrollLeft > 4);
-    gWrap.classList.toggle('can-right', gTrack.scrollLeft + gTrack.clientWidth < gTrack.scrollWidth - 4);
-  };
-  const moveIndicator = (btn, immediate = false) => {
-    if (!btn) return;
-    if (immediate) ind.classList.add('no-anim');
-    else ind.classList.remove('no-anim');
-    ind.style.width = `${btn.offsetWidth}px`;
-    ind.style.transform = `translateX(${btn.offsetLeft}px)`;
-    if (immediate) { void ind.offsetWidth; ind.classList.remove('no-anim'); }
-  };
-
-  gLeft.addEventListener('click', () => gTrack.scrollBy({ left: -240, behavior: reducedMotion() ? 'auto' : 'smooth' }));
-  gRight.addEventListener('click', () => gTrack.scrollBy({ left: 240, behavior: reducedMotion() ? 'auto' : 'smooth' }));
-  gTrack.addEventListener('scroll', syncGenreScroll, { passive: true });
-  enableDragScroll(gTrack, { onScroll: syncGenreScroll });
-  if (typeof ResizeObserver === 'function') {
-    const ro = new ResizeObserver(() => {
-      syncGenreScroll();
-      moveIndicator(gTrack.querySelector('.gitem.on'), true);
-    });
-    ro.observe(gTrack);
-  }
-
-  const renderCards = (items) => {
-    if (!items.length) {
-      put(track, h('div', { class: 'empty-slim glass', text: disc.error ? T('a.anilist_down', { err: disc.error }) : T('a.none_genre') }));
-      requestAnimationFrame(car.sync);
-      return;
-    }
-    put(track, items.map((m) => mediaCard(m, {
-      badge: statusLabel(m.status) || null,
-      scorePrefix: '♡ ',
-      meta: [FORMAT[m.format] || m.format, seasonYearLabel(m) || m.seasonYear].filter(Boolean).join(' · '),
-    })));
-    animateIn(track);
-    requestAnimationFrame(() => car.sync());
-  };
-
-  const selectGenre = async (genre, btnEl) => {
-    activeGenre = genre;
-    gTrack.querySelectorAll('.gitem').forEach((b) => {
-      const on = b.dataset.genre === genre;
-      b.classList.toggle('on', on);
-      b.setAttribute('aria-selected', String(on));
-    });
-    moveIndicator(btnEl || gTrack.querySelector('.gitem.on'), false);
-    const mySeq = ++seq;
-    if (genre === 'Todos') {
-      renderCards(disc.trending || []);
-      return;
-    }
-    const localMatches = (disc.trending || []).filter((m) => (m.genres || []).includes(genre));
-    try {
-      const r = await api(`/api/anilist/discover?genre=${encodeURIComponent(genre)}&sort=TRENDING_DESC&per_page=20`);
-      if (mySeq !== seq) return;
-      const items = (r.items && r.items.length) ? r.items : localMatches;
-      renderCards(items);
-    } catch {
-      if (mySeq !== seq) return;
-      renderCards(localMatches);
-    }
-  };
-
-  for (const g of TRENDING_GENRES) {
-    gTrack.append(h('button', {
-      class: `gitem${g === activeGenre ? ' on' : ''}`, type: 'button', role: 'tab',
-      'data-genre': g, 'aria-selected': String(g === activeGenre), text: g,
-      onclick: (e) => selectGenre(g, e.currentTarget),
-    }));
-  }
-  renderCards(disc.trending || []);
-  requestAnimationFrame(() => {
-    syncGenreScroll();
-    moveIndicator(gTrack.querySelector('.gitem.on'), true);
-    car.sync();
-  });
-
-  return h('section', { class: 'home-sec' },
-    h('div', { class: 'sec-head' },
-      h('h2', {}, T('a.trending_now'), offlineChip(disc)),
-      pagesEl),
-    gWrap,
-    car.wrap);
-}
-
-async function viewLibrary(view) {
-  const [lib, cont, disc, provResp, st] = await Promise.all([
-    api('/api/library'),
-    api('/api/continue'),
-    api('/api/discover').catch((e) => ({ trending: [], offline: true, error: e.message })),
-    api('/api/providers').catch(() => ({ providers: [] })),
-    api('/api/status').catch(() => null),
-  ]);
-
-  syncLocalMediaMap(lib.entries);
-  const out = [];
-  const slides = [];
-  const seen = new Set();
-  const localByMedia = new Map();
-  for (const e of lib.entries) {
-    if (e.media && e.files.length) localByMedia.set(e.media.id, e.files[0]);
-  }
-  for (const it of cont.items) {
-    if (it.media && !seen.has(it.media.id)) {
-      seen.add(it.media.id);
-      slides.push({ media: it.media, file: it.file, chip: T('a.keep_studying') });
-    }
-  }
-  for (const m of (disc.trending || [])) {
-    if (slides.length >= 5) break;
-    if (m && !seen.has(m.id)) {
-      seen.add(m.id);
-      slides.push({ media: m, file: localByMedia.get(m.id) || null, chip: T('a.trending') });
-    }
-  }
-
-  const hasProv = (provResp.providers || []).some((p) => p.enabled && !p.invalid);
-  const engineReady = !!(st && st.engine && st.engine.ready);
-  const quickPill = !hasProv
-    ? { href: '#/providers', text: T('a.enable_provider') }
-    : (!engineReady ? { href: '#/settings', text: T('a.setup_ai') } : null);
-
-  if (slides.length) out.push(heroCarousel(slides, quickPill));
-  else setBackdrop(null);
-
-  // Ordem Seanime: Hero -> Em alta agora -> Continuar estudando -> Biblioteca local
-  out.push(trendingCarouselSection(disc));
-
-  if (cont.items.length) {
-    const cwTrack = h('div', { class: 'row no-scrollbar' }, cont.items.map(cwCard));
-    const cwCar = createCarousel(cwTrack);
-    out.push(h('h2', {}, T('a.keep_studying'), h('span', { class: 'count', text: cont.items.length })));
-    out.push(cwCar.wrap);
-    requestAnimationFrame(() => cwCar.sync());
-  }
-  if (!lib.entries.length) out.push(localFolderCta(lib));
-
-  if (lib.entries.length || lib.unmatched.length) {
-    out.push(h('h2', {}, T('a.local_library'), h('span', { class: 'count', text: T('a.n_titles', { n: lib.entries.length }) }), localAddButton()));
-    if (lib.entries.length) {
-      out.push(h('div', { class: 'grid' }, lib.entries.map((e) => {
-        const eps = e.files.filter((f) => f.episode != null).length || e.files.length;
-        // progresso da obra = média do quanto cada arquivo local já foi assistido (≥92% conta como visto)
-        const watched = e.files.reduce((s, f) => s + (f.duration ? Math.min(1, f.position / f.duration / 0.92) : 0), 0);
-        return mediaCard(e.media, { badge: `${eps} local`, progress: e.files.length ? watched / e.files.length : 0,
-          meta: e.media.title ? undefined : T('a.no_data_offline') });
-      })));
-    }
-  }
-
-  if (lib.unmatched.length) {
-    out.push(h('h2', {}, T('a.unmatched'), h('span', { class: 'count', text: lib.unmatched.length })));
-    out.push(h('div', { class: 'unmatched' }, lib.unmatched.map((f) => h('div', { class: 'u glass' },
-      h('span', { class: 'f', title: f.name, text: f.name }),
-      h('span', { class: 'chip', text: f.title || '?' }),
-      h('button', { class: 'btn ghost', onclick: () => openPlayer(f.id), text: '▶' }),
-      h('button', { class: 'btn', onclick: () => openMatch([f]), text: T('a.link') })))));
-  }
-  view.replaceChildren(...out);
-}
-
-async function viewContinue(view) {
-  setBackdrop(null);
-  const cont = await api('/api/continue');
-  view.replaceChildren(h('h2', {}, T('a.keep_studying')),
-    cont.items.length ? h('div', { class: 'cw-grid' }, cont.items.map((it) => cwCard(it)))
-      : h('div', { class: 'empty glass', text: T('a.nothing_going') }));
-}
-
 let discoverLiveSearch = null;
 
 const FILTER_ICONS = {
@@ -860,228 +677,6 @@ const FILTER_ICONS = {
   trash: [['path', { d: 'M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m2 0v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V6h12Z' }]],
   chev: [['polyline', { points: '6 9 12 15 18 9' }]],
 };
-
-async function viewDiscover(view, q) {
-  setBackdrop(null);
-  let curQ = (q || '').trim();
-  const topSearch = document.getElementById('search-input');
-  if (topSearch) topSearch.value = curQ;
-
-  const opts = (pairs, placeholder) => [
-    placeholder ? h('option', { value: '', text: placeholder }) : null,
-    ...pairs.map(([v, t]) => h('option', { value: String(v), text: t })),
-  ].filter(Boolean);
-
-  const sortSel = h('select', { id: 'disc-sort', 'aria-label': T('a.sort') }, opts([
-    ['TRENDING_DESC', T('a.trending')],
-    ['SCORE_DESC', T('a.best_score')],
-    ['POPULARITY_DESC', T('a.popular')],
-    ['START_DATE_DESC', T('a.newest')],
-  ]));
-  const genreSel = h('select', { id: 'disc-genre', 'aria-label': T('a.genre') }, opts(DISCOVER_GENRES.map((g) => [g, g]), T('a.all_genres')));
-  const fmtSel = h('select', { id: 'disc-format', 'aria-label': T('a.format') }, opts([
-    ['TV', 'TV'], ['MOVIE', T('a.movie')], ['OVA', 'OVA'], ['ONA', 'ONA'], ['TV_SHORT', T('a.tv_short')], ['SPECIAL', T('a.special')],
-  ], T('a.all_formats')));
-  const seasonSel = h('select', { id: 'disc-season', 'aria-label': T('a.season') }, opts([
-    ['WINTER', T('a.winter')], ['SPRING', T('a.spring')], ['SUMMER', T('a.summer')], ['FALL', T('a.fall')],
-  ], T('a.all_seasons')));
-  const curYear = new Date().getFullYear() + 1;
-  const years = Array.from({ length: curYear - 1969 }, (_, i) => [curYear - i, String(curYear - i)]);
-  const yearSel = h('select', { id: 'disc-year', 'aria-label': T('a.year') }, opts(years, T('a.any_year')));
-  const statusSel = h('select', { id: 'disc-status', 'aria-label': T('a.status') }, opts([
-    ['RELEASING', T('a.releasing')], ['FINISHED', T('a.finished')], ['NOT_YET_RELEASED', T('a.upcoming')], ['HIATUS', T('a.hiatus')],
-  ], T('a.any_status')));
-  const scoreSel = h('select', { id: 'disc-score', 'aria-label': T('a.min_score') }, opts([
-    ['60', '60%+'], ['70', '70%+'], ['75', '75%+'], ['80', '80%+'], ['85', '85%+'], ['90', '90%+'],
-  ], T('a.any_score')));
-
-  const makeCtrl = (iconKey, sel, defVal = '') => {
-    const wrap = h('div', { class: 'f-ctrl' },
-      h('span', { class: 'f-ico' }, svgIcon(FILTER_ICONS[iconKey])),
-      sel,
-      h('span', { class: 'f-chev' }, svgIcon(FILTER_ICONS.chev)));
-    return { wrap, sel, defVal };
-  };
-
-  const ctrls = [
-    makeCtrl('sort', sortSel, 'TRENDING_DESC'),
-    makeCtrl('genre', genreSel, ''),
-    makeCtrl('format', fmtSel, ''),
-    makeCtrl('season', seasonSel, ''),
-    makeCtrl('year', yearSel, ''),
-    makeCtrl('status', statusSel, ''),
-    makeCtrl('score', scoreSel, ''),
-  ];
-
-  const clearBtn = h('button', { class: 'disc-reset', id: 'disc-clear', type: 'button', disabled: true },
-    svgIcon(FILTER_ICONS.trash), h('span', { text: T('a.clear_filters') }));
-  const side = h('aside', { class: 'disc-side', id: 'disc-side', 'aria-label': T('a.filters_aria') },
-    ctrls.map((c) => c.wrap),
-    clearBtn);
-
-  const toggleBtn = h('button', { class: 'btn ghost disc-filter-toggle', type: 'button', 'aria-expanded': 'false', text: T('a.filters') });
-  toggleBtn.addEventListener('click', () => {
-    const open = side.classList.toggle('open');
-    toggleBtn.setAttribute('aria-expanded', String(open));
-  });
-
-  const countEl = h('span', { class: 'count', text: '…' });
-  const qBadgeWrap = h('span', {});
-  const statusWrap = h('span', {});
-  const grid = h('div', { class: 'disc-grid' });
-  const moreBtn = h('button', { class: 'btn', id: 'disc-more', type: 'button', text: T('a.load_more'), hidden: true });
-  const main = h('div', { class: 'disc-main' },
-    h('div', { class: 'row-head disc-head' },
-      h('h2', {}, T('a.discover'), countEl, qBadgeWrap, statusWrap),
-      toggleBtn),
-    grid,
-    h('div', { class: 'disc-more-wrap' }, moreBtn));
-
-  view.replaceChildren(h('div', { class: 'discover-layout' }, side, main));
-
-  const syncFilterState = () => {
-    let anyActive = !!curQ;
-    for (const c of ctrls) {
-      const act = c.sel.value !== c.defVal;
-      c.wrap.classList.toggle('active', act);
-      if (act) anyActive = true;
-    }
-    clearBtn.disabled = !anyActive;
-    clearBtn.classList.toggle('active', anyActive);
-    put(qBadgeWrap, curQ ? h('button', { class: 'disc-q-chip', type: 'button', title: T('a.remove_search'),
-      onclick: () => { curQ = ''; if (topSearch) topSearch.value = ''; if (location.hash.startsWith('#/discover/')) history.replaceState(null, '', '#/discover'); run(false); } },
-    h('span', { text: `“${curQ}”` }), h('b', { text: '✕' })) : null);
-  };
-
-  let curPage = 1;
-  let reqSeq = 0;
-  let deb = 0;
-
-  async function run(append) {
-    syncFilterState();
-    const mySeq = ++reqSeq;
-    const p = append ? curPage + 1 : 1;
-    if (!append) {
-      put(grid, Array.from({ length: 12 }, () => h('div', { class: 'sk sk-card' })));
-      moreBtn.hidden = true;
-    } else {
-      moreBtn.disabled = true;
-      moreBtn.textContent = T('a.loading');
-    }
-    const params = new URLSearchParams({ sort: sortSel.value, page: String(p), per_page: '24' });
-    if (curQ) params.set('q', curQ);
-    if (genreSel.value) params.set('genre', genreSel.value);
-    if (fmtSel.value) params.set('format', fmtSel.value);
-    if (seasonSel.value) params.set('season', seasonSel.value);
-    if (yearSel.value) params.set('year', yearSel.value);
-    if (statusSel.value) params.set('status', statusSel.value);
-    if (scoreSel.value) params.set('min_score', scoreSel.value);
-
-    try {
-      const r = await api(`/api/anilist/discover?${params}`);
-      if (mySeq !== reqSeq) return;
-      curPage = r.page || p;
-      const cards = (r.items || []).map((m) => mediaCard(m, {
-        badge: statusLabel(m.status) || null,
-        scorePrefix: '♡ ',
-        meta: seasonYearLabel(m) || (m.seasonYear ? String(m.seasonYear) : (FORMAT[m.format] || m.format)),
-      }));
-      if (append) grid.append(...cards);
-      else if (cards.length) put(grid, cards);
-      else put(grid, h('div', { class: 'empty glass disc-empty', text: r.error ? T('a.anilist_down', { err: r.error }) : T('a.none_filters') }));
-      const shown = grid.querySelectorAll('.card').length;
-      countEl.textContent = r.total ? `${shown} / ${r.total}` : String(shown);
-      put(statusWrap, offlineChip(r));
-      moreBtn.hidden = !r.has_next;
-    } catch (e) {
-      if (mySeq !== reqSeq) return;
-      if (!append) put(grid, h('div', { class: 'empty glass disc-empty', text: T('a.error', { err: e.message }) }));
-      else toast(e.message, 'bad');
-    } finally {
-      if (mySeq === reqSeq) {
-        moreBtn.disabled = false;
-        moreBtn.textContent = T('a.load_more');
-      }
-    }
-  }
-
-  discoverLiveSearch = (nextQ) => {
-    if (!side.isConnected) { discoverLiveSearch = null; return; }
-    curQ = (nextQ || '').trim();
-    clearTimeout(deb);
-    deb = setTimeout(() => run(false), 320);
-  };
-
-  [sortSel, genreSel, fmtSel, seasonSel, yearSel, statusSel, scoreSel].forEach((s) => s.addEventListener('change', () => run(false)));
-  moreBtn.addEventListener('click', () => run(true));
-  clearBtn.addEventListener('click', () => {
-    curQ = '';
-    if (topSearch) topSearch.value = '';
-    if (location.hash.startsWith('#/discover/')) history.replaceState(null, '', '#/discover');
-    sortSel.value = 'TRENDING_DESC';
-    genreSel.value = ''; fmtSel.value = ''; seasonSel.value = '';
-    yearSel.value = ''; statusSel.value = ''; scoreSel.value = '';
-    run(false);
-  });
-
-  await run(false);
-}
-
-function offlineChip(r) { return r.offline || r.stale ? h('span', { class: 'chip', text: r.offline ? 'offline' : 'cache' }) : null; }
-
-const LIST_NAMES = { CURRENT: 'Assistindo', PLANNING: 'Planejo assistir', COMPLETED: 'Completos', PAUSED: 'Pausados', DROPPED: 'Abandonados', REPEATING: 'Revendo' };
-
-async function viewLists(view) {
-  setBackdrop(null);
-  const [cfg, lib] = await Promise.all([api('/api/config'), api('/api/library')]);
-  syncLocalMediaMap(lib.entries);
-  const name = cfg.anilist.username;
-  const al = name ? await api(`/api/anilist/user?name=${encodeURIComponent(name)}`).catch((e) => ({ lists: [], error: e.message })) : null;
-
-  const sections = [{
-    label: T('a.lib_local_n', { n: lib.entries.length }),
-    render: () => (lib.entries.length
-      ? lib.entries.map((e) => {
-        const eps = e.files.filter((f) => f.episode != null).length || e.files.length;
-        const watched = e.files.reduce((s, f) => s + (f.duration ? Math.min(1, f.position / f.duration / 0.92) : 0), 0);
-        return mediaCard(e.media, { badge: `${eps} local`, progress: e.files.length ? watched / e.files.length : 0 });
-      })
-      : h('div', { class: 'empty glass disc-empty' }, h('p', { text: T('a.no_local') }),
-        h('a', { class: 'btn primary', href: '#/settings', text: T('a.config_folders') }))),
-  }];
-
-  if (al && al.lists && al.lists.length) {
-    for (const l of al.lists) {
-      sections.push({
-        label: `${LIST_NAMES[l.status] || l.name} (${l.entries.length})`,
-        render: () => l.entries.map((e) => mediaCard(e.media, {
-          badge: e.progress ? `ep ${e.progress}${e.media.episodes ? '/' + e.media.episodes : ''}` : null,
-          progress: e.progress && e.media.episodes ? e.progress / e.media.episodes : 0,
-          watchedCount: e.progress || 0,
-        })),
-      });
-    }
-  } else {
-    sections.push({
-      label: name ? `AniList (${name})` : 'AniList',
-      render: () => h('div', { class: 'empty glass disc-empty' },
-        h('p', { text: name ? (al && al.error ? T('a.anilist_down', { err: al.error }) : T('a.lists_empty')) : T('a.lists_hint') }),
-        h('a', { class: 'btn primary', href: '#/settings', text: T('a.config_anilist') })),
-    });
-  }
-
-  let active = 0;
-  const tabs = h('div', { class: 'tabs', role: 'tablist' });
-  const grid = h('div', { class: 'grid' });
-  const render = () => {
-    tabs.replaceChildren(...sections.map((s, i) => h('button', { class: `tab ${i === active ? 'on' : ''}`, role: 'tab',
-      'aria-selected': String(i === active), onclick: () => { active = i; render(); }, text: s.label })));
-    put(grid, sections[active].render());
-    animateIn(grid);
-  };
-  render();
-  view.replaceChildren(h('h2', { text: name ? T('a.lib_lists_user', { name }) : T('a.lib_lists') }), tabs, grid);
-}
 
 // ---------- página da obra: grade rica de episódios, personagens, relacionados e recomendações ----------
 const REL_KEYS = { PREQUEL: 'a.rel_prequel', SEQUEL: 'a.rel_sequel', SIDE_STORY: 'a.rel_side', MOVIE: 'a.movie', PARENT: 'a.rel_parent',
@@ -1113,11 +708,11 @@ function closeEpMenus() { document.querySelectorAll('.epc-menu').forEach((x) => 
 function openEpInfo(m, ep, file) {
   const dlg = h('dialog', { class: 'glass ep-info-dlg' });
   const rows = [
-    ep.air_date ? ['Exibição', ep.air_date] : null,
-    ep.duration ? ['Duração', `${ep.duration} min`] : null,
-    file ? ['Arquivo local', file.name] : null,
-    file && file.resolution ? ['Resolução', file.resolution] : null,
-    file && file.group ? ['Grupo', file.group] : null,
+    ep.air_date ? [T('epinfo.aired'), ep.air_date] : null,
+    ep.duration ? [T('epinfo.duration'), `${ep.duration} min`] : null,
+    file ? [T('epinfo.file'), file.name] : null,
+    file && file.resolution ? [T('epinfo.resolution'), file.resolution] : null,
+    file && file.group ? [T('epinfo.group'), file.group] : null,
     file && file.size && typeof fmtSize === 'function' ? [T('a.size'), fmtSize(file.size)] : null,
   ].filter(Boolean);
   put(dlg, h('div', { class: 'dlg' },
@@ -1132,13 +727,30 @@ function openEpInfo(m, ep, file) {
 }
 
 /** Grade 3 colunas de episódios (miniatura 16:9, duração, título, sinopse, ⓘ e ⋮). Cai na lista simples se não houver metadados. */
-async function renderEpisodeGrid(box, m, files, fallbackRows, searchEp) {
+/** Total conhecido pelo AniList: `episodes` ou, em exibição, o último já lançado (`nextAiringEpisode - 1`). */
+function knownEpisodeTotal(m, files = []) {
+  const aired = m.nextAiringEpisode && m.nextAiringEpisode.episode ? m.nextAiringEpisode.episode - 1 : 0;
+  const local = files.reduce((mx, f) => (f.episode != null && f.episode > mx ? f.episode : mx), 0);
+  return Math.min(500, Math.max(m.episodes || aired, local));
+}
+
+/** Lista mínima a partir dos metadados do AniList quando /episodes falha (rede, AniList fora, AniZip sem a obra). */
+function fallbackEpisodes(m, files) {
+  const art = [m.bannerImage, cover(m)].filter(Boolean);
+  return Array.from({ length: knownEpisodeTotal(m, files) }, (_, i) => ({
+    number: i + 1, title: '', summary: '', image: art[0] || null, images: art, duration: m.duration || null, source: 'fallback',
+  }));
+}
+
+async function renderEpisodeGrid(box, m, files, fallbackRows, searchEp, watched = [], countEl = null, pickVersion = null) {
   let meta = null;
   let dls = [];
   try { meta = await api(`/api/media/${m.id}/episodes`); } catch { meta = null; }
   try { dls = (await api('/api/downloads')).items || []; } catch { dls = []; }
   if (!box.isConnected) return;
-  const items = (meta && meta.items) || [];
+  let items = (meta && meta.items) || [];
+  if (!items.length) items = fallbackEpisodes(m, files);
+  if (countEl && items.length) countEl.textContent = String(items.length);
   if (!items.length) {
     put(box, files.length ? h('div', { class: 'eps' }, fallbackRows)
       : h('div', { class: 'empty glass' }, h('p', { text: T('a.no_local_files') }),
@@ -1155,12 +767,15 @@ async function renderEpisodeGrid(box, m, files, fallbackRows, searchEp) {
   const grid = h('div', { class: 'ep-grid-rich' });
   const ranges = h('div', { class: 'ep-ranges', role: 'tablist' });
 
+  const watchedSet = new Set(watched || []);
   const epState = (ep) => {
     const f = localBy.get(ep.number);
     const act = activeBy.get(ep.number);
-    const pct = f && f.duration ? Math.min(100, (f.position / f.duration) * 100) : 0;
-    const state = f ? (pct >= 92 ? ['Visto', 'seen'] : ['Pronto', 'ready'])
-      : (act ? [act.status === 'downloading' ? `Baixando ${Math.round((act.progress || 0) * 100)}%` : 'Baixando', 'busy'] : ['Buscar', 'find']);
+    const wasSeen = watchedSet.has(ep.number);
+    const pct = f && f.duration ? Math.min(100, (f.position / f.duration) * 100) : (wasSeen ? 100 : 0);
+    const state = f ? (pct >= 90 ? [T('a.seen'), 'seen'] : [T('a.ready'), 'ready'])
+      : (act ? [act.status === 'downloading' ? T('w.downloading', { n: Math.round((act.progress || 0) * 100) }) : T('dl.st_downloading'), 'busy']
+        : (wasSeen ? [T('a.seen'), 'seen'] : [T('w.watch'), 'find']));
     return { f, act, pct, state };
   };
   const openEp = (ep) => {
@@ -1168,7 +783,7 @@ async function renderEpisodeGrid(box, m, files, fallbackRows, searchEp) {
     closeEpMenus();
     if (f) openPlayer(f.id);
     else if (act) go('#/downloads');
-    else searchEp(ep.number);
+    else AiyoriWatch.start(m.id, ep.number, { onChoose: searchEp, onPlay: openPlayer });
   };
   const spotCard = (ep) => {
     const { pct, state } = epState(ep);
@@ -1198,8 +813,9 @@ async function renderEpisodeGrid(box, m, files, fallbackRows, searchEp) {
   {
     const from = Math.max(0, Math.min(startEp - 1, items.length - 12));
     put(spotTrack, items.slice(from, from + 12).map(spotCard));
-    spotTrack.addEventListener('scroll', () => requestAnimationFrame(syncSpot), { passive: true });
-    if (typeof ResizeObserver === 'function') new ResizeObserver(syncSpot).observe(spotTrack);
+    let spotRaf = 0;   // no máximo 1 sincronia por quadro (antes: 1 rAF por evento de scroll)
+    spotTrack.addEventListener('scroll', () => { if (!spotRaf) spotRaf = requestAnimationFrame(() => { spotRaf = 0; syncSpot(); }); }, { passive: true });
+    if (typeof ResizeObserver === 'function') viewScope.observe(new ResizeObserver(syncSpot)).observe(spotTrack);
   }
 
   const card = (ep) => {
@@ -1207,25 +823,33 @@ async function renderEpisodeGrid(box, m, files, fallbackRows, searchEp) {
     const act = activeBy.get(ep.number);
     const pct = f && f.duration ? Math.min(100, (f.position / f.duration) * 100) : 0;
     const seen = pct >= 92;
-    const state = f ? (seen ? ['Visto', 'seen'] : ['Pronto', 'ready'])
-      : (act ? [act.status === 'downloading' ? `Baixando ${Math.round((act.progress || 0) * 100)}%` : 'Baixando', 'busy'] : ['Buscar', 'find']);
+    const state = f ? (seen ? [T('a.seen'), 'seen'] : [T('a.ready'), 'ready'])
+      : (act ? [act.status === 'downloading' ? T('w.downloading', { n: Math.round((act.progress || 0) * 100) }) : T('dl.st_downloading'), 'busy'] : [T('w.watch'), 'find']);
     const go1 = () => openEp(ep);
-    const mkBtn = (txt, label, fn, cls = '') => h('button', { class: `epc-btn ${cls}`, type: 'button', title: label, 'aria-label': label,
-      onclick: (e) => { e.stopPropagation(); fn(e); }, text: txt });
+    const mkBtn = (content, label, fn, cls = '') => h('button', { class: `epc-btn ${cls}`.trim(), type: 'button', title: label, 'aria-label': label,
+      onclick: (e) => { e.stopPropagation(); fn(e); } }, content);
+    const srcIcon = () => svgIcon([
+      ['path', { d: 'M4 6h16' }], ['path', { d: 'M4 12h10' }], ['path', { d: 'M4 18h7' }],
+      ['circle', { cx: '17.5', cy: '15.5', r: '3' }], ['path', { d: 'm20 18 1.5 1.5' }],
+    ]);
     const acts = h('div', { class: 'epc-acts' });
-    acts.append(mkBtn('ⓘ', 'Sinopse e detalhes', () => openEpInfo(m, ep, f)));
+    acts.append(mkBtn('ⓘ', T('epinfo.details'), () => openEpInfo(m, ep, f)));
+    acts.append(mkBtn(srcIcon(), T('rp.choose_version'), () => (pickVersion ? pickVersion(ep.number) : searchEp(ep.number)), 'epc-src-btn'));
     if (f && isLocalCfg()) acts.append(mkBtn('↗', T('ext.open_in_external'), () => launchExternal(f.id)));
+    if (f && window.AiyoriOffline) acts.append(mkBtn(window.AiyoriOffline.phoneIcon(), T('off.btn'),
+      () => window.AiyoriOffline.openSheet(f.id, `${title(m)} · ${T('a.episode', { n: ep.number })}`), 'epc-phone-btn'));
     acts.append(
-      mkBtn('⋮', 'Mais ações', (e) => {
+      mkBtn('⋮', T('epinfo.more_actions'), (e) => {
         const had = acts.querySelector('.epc-menu');
         closeEpMenus();
         if (had) return;
         const item = (txt, fn) => h('button', { class: 'epc-mi', type: 'button', role: 'menuitem', text: txt,
           onclick: (ev) => { ev.stopPropagation(); closeEpMenus(); fn(); } });
         const menu = h('div', { class: 'epc-menu', role: 'menu' },
-          f ? item('▶ Estudar agora', () => openPlayer(f.id)) : null,
+          f ? item(T('a.study_ep'), () => openPlayer(f.id)) : null,
           f && isLocalCfg() ? item(T('ext.open_in_external'), () => launchExternal(f.id)) : null,
-          item(`🔎 Buscar release do Ep. ${ep.number}`, () => searchEp(ep.number)),
+          item(`${T('rp.choose_version')} · Ep. ${ep.number}`, () => (pickVersion ? pickVersion(ep.number) : searchEp(ep.number))),
+          item(`${T('a.choose_source')} · Ep. ${ep.number}`, () => searchEp(ep.number)),
           f ? item(T('a.retranslate_item'), () => { openPlayer(f.id); toast(T('a.retranslate_toast'), 'ok'); }) : null);
         acts.append(menu);
         e.currentTarget.blur();
@@ -1311,7 +935,7 @@ function mediaExtraSections(m, view) {
 }
 
 /** Ações rápidas à esquerda da barra: baixar o próximo episódio + contagem do próximo lançamento (se no ar). */
-function mediaQuickActions(m, files, searchEp) {
+function mediaQuickActions(m, files, searchEp, pickVersion = null) {
   const na = m.nextAiringEpisode;
   const released = na ? na.episode - 1 : (m.episodes || 0);
   const have = new Set(files.map((f) => f.episode).filter((x) => x != null));
@@ -1320,7 +944,20 @@ function mediaQuickActions(m, files, searchEp) {
   const out = [];
   if (want) {
     out.push(h('button', { class: 'btn primary', type: 'button', id: 'media-next-dl',
-      title: T('a.next_dl_tip', { n: want }), onclick: () => searchEp(want), text: T('a.next_dl', { n: want }) }));
+      title: T('a.next_dl_tip', { n: want }),
+      onclick: () => (window.AiyoriWatch ? AiyoriWatch.start(m.id, want, { onChoose: searchEp, onPlay: openPlayer }) : searchEp(want)),
+      text: `${T('w.watch')} · Ep. ${want}` }));
+    out.push(h('button', { class: 'btn ghost small', type: 'button', id: 'media-choose-ver',
+      title: T('rp.choose_version'),
+      onclick: () => (pickVersion ? pickVersion(want) : searchEp(want)) },
+      svgIcon([['path', { d: 'M4 6h16' }], ['path', { d: 'M4 12h10' }], ['path', { d: 'M4 18h7' }]]),
+      h('span', { text: T('rp.choose_version') })));
+  }
+  if (files.length >= 2 && window.AiyoriOffline && window.AiyoriOffline.openBatchSheet) {
+    out.push(h('button', { class: 'btn ghost small', type: 'button', id: 'media-batch-mobile',
+      title: T('off.batch_btn'),
+      onclick: () => window.AiyoriOffline.openBatchSheet(title(m), files) },
+      window.AiyoriOffline.phoneIcon(), h('span', { text: T('off.batch_btn') })));
   }
   if (na && na.airingAt) {
     const when = new Date(na.airingAt * 1000);
@@ -1357,6 +994,11 @@ async function viewMedia(view, id, queryTab = 'eps') {
         h('div', { class: 'ep-title' }, `${f.season ? `T${f.season} · ` : ''}${T('p.episode', { n: f.episode ?? '?' })}${f.resolution ? ' · ' + f.resolution : ''}`,
           h('span', { class: `pill ${seen ? 'pill-seen' : 'pill-ok'}`, text: seen ? T('a.seen') : T('a.ready') })),
         h('div', { class: 'name', text: f.name }), pct ? progressBar(pct) : null),
+      h('button', { class: 'btn ghost icon-btn ep-src-btn', type: 'button', title: T('a.choose_source'), 'aria-label': T('a.choose_source'),
+        onclick: () => searchEp(f.episode) }, svgIcon([
+        ['path', { d: 'M4 6h16' }], ['path', { d: 'M4 12h10' }], ['path', { d: 'M4 18h7' }],
+        ['circle', { cx: '17.5', cy: '15.5', r: '3' }], ['path', { d: 'm20 18 1.5 1.5' }],
+      ])),
       h('button', { class: 'btn ghost icon-btn', title: T('a.fix_match'), 'aria-label': T('a.fix_match'), onclick: () => openMatch([f]), text: '⇄' }),
       isLocalCfg() ? h('button', { class: 'btn ghost icon-btn', title: T('ext.open_in_external'), 'aria-label': T('ext.open_in_external'),
         onclick: () => launchExternal(f.id), text: '↗' }) : null,
@@ -1369,17 +1011,25 @@ async function viewMedia(view, id, queryTab = 'eps') {
     show('src');
     if (n != null) document.dispatchEvent(new CustomEvent('aiyori:search-ep', { detail: { episode: n } }));
   };
+  const pickVersion = (n) => {
+    if (window.AiyoriReleasePicker) {
+      window.AiyoriReleasePicker.open({ media: m, episode: n, onPlay: openPlayer, onOpenSources: searchEp });
+    } else {
+      searchEp(n);
+    }
+  };
 
   const panels = {
     eps: h('div', { class: 'tab-panel', role: 'tabpanel' }, epBox),
     src: h('div', { class: 'tab-panel', role: 'tabpanel' }, mediaSources(m, d.files)),
   };
+  const epCount = h('span', { class: 'count', text: knownEpisodeTotal(m, d.files) || d.files.length });
   const tabInd = h('span', { class: 'tab-ind', 'aria-hidden': 'true' });
   const tabBtn = (id, label) => h('button', { class: 'tab', type: 'button', role: 'tab', 'data-tab': id,
     onclick: () => (id === 'gloss' ? window.AiyoriStudy.openGlossary(m.id, title(m)) : show(id)) }, label);
   const tabs = h('div', { class: 'tabs media-tabs has-ind', role: 'tablist' },
     tabInd,
-    tabBtn('eps', [T('a.tab_eps'), ' ', h('span', { class: 'count', text: d.files.length })]), tabBtn('src', T('a.tab_src')), tabBtn('gloss', T('a.tab_gloss')));
+    tabBtn('eps', [T('a.tab_eps'), ' ', epCount]), tabBtn('src', T('a.tab_src')), tabBtn('gloss', T('a.tab_gloss')));
   function syncMediaTabInd() {
     const onBtn = tabs.querySelector('.tab.on');
     if (onBtn && onBtn.offsetWidth > 0) {
@@ -1424,646 +1074,31 @@ async function viewMedia(view, id, queryTab = 'eps') {
             onclick: () => window.AiyoriStudy.openGlossary(m.id, title(m)), text: T('a.glossary_btn') }),
           h('a', { class: 'btn ghost', href: `https://anilist.co/anime/${m.id}`, target: '_blank', rel: 'noopener noreferrer', text: 'AniList ↗' })),
         h('p', { class: 'desc', text: plain(m.description) }))),
-    h('div', { class: 'media-bar' }, mediaQuickActions(m, d.files, searchEp), tabs),
+    h('div', { class: 'media-bar' }, mediaQuickActions(m, d.files, searchEp, pickVersion), tabs),
     panels.eps, panels.src, mediaExtraSections(m));
   show(queryTab === 'src' ? 'src' : 'eps');
-  renderEpisodeGrid(epBox, m, d.files, eps, searchEp).catch(() => {
+  renderEpisodeGrid(epBox, m, d.files, eps, searchEp, d.watched_episodes, epCount, pickVersion).catch((err) => {
+    console.error('renderEpisodeGrid', err);
     put(epBox, d.files.length ? h('div', { class: 'eps' }, eps) : h('div', { class: 'empty glass', text: T('a.ep_load_fail') }));
   });
 }
 
 // ---------- caderno ----------
 function speak(text, lang) {
+  if (window.AiyoriOffline && window.AiyoriOffline.isOffline()) {   // Edge-TTS precisa do Hub: voz do aparelho, se houver
+    if (!window.speechSynthesis) { toast(T('off.no_tts'), 'bad'); return; }
+    const u = new SpeechSynthesisUtterance(text);
+    if (lang) u.lang = lang;
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+    return;
+  }
   if (window.AiyoriTTS) return window.AiyoriTTS.speakText(text, lang);
   if (!window.speechSynthesis) { toast(T('a.no_speech'), 'bad'); return; }
   const u = new SpeechSynthesisUtterance(text);
   if (lang) u.lang = lang;
   speechSynthesis.cancel();
   speechSynthesis.speak(u);
-}
-
-function vocabItem(it, onRemoved) {
-  let armed = 0;
-  const del = h('button', { class: 'btn ghost', type: 'button', text: T('a.remove') });
-  del.addEventListener('click', async () => {
-    if (!armed) { // segundo clique confirma
-      del.textContent = T('a.confirm_remove');
-      armed = setTimeout(() => { armed = 0; del.textContent = T('a.remove'); }, 3500);
-      return;
-    }
-    clearTimeout(armed);
-    try { await api(`/api/vocab/${encodeURIComponent(it.id)}`, { method: 'DELETE' }); onRemoved(); }
-    catch (e) { toast(e.message, 'bad'); }
-  });
-  const term = it.termo || it.frase;
-  const line = (text, cls) => (text ? h('p', { class: cls, text }) : null);
-  return h('article', { class: 'vocab-item glass' },
-    h('div', {},
-      h('div', { class: 'term', lang: it.idioma_origem || null, text: term }),
-      line(it.pronunciacao, 'muted'), line(it.traducao),
-      line(it.frase !== term ? it.frase : '', ''), line(it.traducao_frase !== it.traducao ? it.traducao_frase : '', 'muted'),
-      line(it.literal ? T('a.literal', { text: it.literal }) : '', 'muted'), line(it.nota),
-      line(it.exemplo ? `${T('a.ex')} ${it.exemplo}${it.exemplo_traducao ? ` — ${it.exemplo_traducao}` : ''}` : '', 'muted'),
-      line([it.titulo, it.tempo].filter(Boolean).join(' · '), 'muted')),
-    h('div', { class: 'vocab-actions' },
-      h('button', { class: 'icon', type: 'button', title: T('a.listen'), text: '🔊', onclick: () => speak(term, it.idioma_origem) }),
-      del));
-}
-
-async function viewNotebook(view) {
-  setBackdrop(null);
-  const [{ items }, st, due] = await Promise.all([api('/api/vocab'), api('/api/status'), window.AiyoriStudy.dueStats()]);
-  const count = h('span', { class: 'count', text: items.length });
-  const today = h('small', { class: 'muted', id: 'nb-today', text: T('a.reviewed_today', { n: due.today }) });
-  const statsBox = h('div', { class: 'nb-stats', id: 'nb-stats' });
-  const renderStats = (stData) => {
-    const s = stData || { reviewed_today: due.today, streak_days: 0, accuracy_pct: null, mastered: 0, total_cards: items.length };
-    const statCard = (label, val) => h('div', { class: 'nb-stat glass' }, h('b', { text: String(val) }), h('span', { class: 'muted', text: label }));
-    put(statsBox,
-      statCard(T('st.stat_streak'), T('st.stat_days', { n: s.streak_days || 0 })),
-      statCard(T('st.stat_acc'), s.accuracy_pct != null ? `${s.accuracy_pct}%` : '—'),
-      statCard(T('st.stat_today'), s.reviewed_today ?? due.today),
-      statCard(T('st.stat_mastered'), `${s.mastered || 0} / ${s.total_cards ?? items.length}`));
-  };
-  renderStats(due.stats);
-  const review = h('button', { class: 'btn primary', type: 'button', id: 'nb-review', text: T('a.review_n', { n: due.count }),
-    onclick: () => window.AiyoriStudy.openReview(async () => {
-      const s = await window.AiyoriStudy.dueStats();
-      review.textContent = T('a.review_n', { n: s.count });
-      today.textContent = T('a.reviewed_today', { n: s.today });
-      renderStats(s.stats);
-    }) });
-  const mdBtn = h('a', { class: 'btn ghost', id: 'nb-export-md', href: '/api/vocab/export?format=markdown', download: 'aiyori-caderno.md',
-    title: T('a.export_md_tip'), text: T('a.export_md') });
-  const exportBtn = h('a', { class: 'btn ghost', id: 'nb-export', href: '/api/vocab/export?format=anki_tsv', download: 'aiyori-caderno.tsv',
-    title: T('a.export_tip'), text: T('a.export_anki') });
-  const list = h('div', { class: 'vocab' });
-  const empty = () => h('div', { class: 'empty glass' }, h('p', { text: T('a.nb_empty') }));
-  const render = () => {
-    count.textContent = items.length;
-    put(list, items.length ? items.map((it) => vocabItem(it, () => { items.splice(items.indexOf(it), 1); render(); })) : empty());
-  };
-  render();
-  put(view, h('div', { class: 'row-head' }, h('h2', {}, T('a.notebook'), count),
-    h('div', { class: 'inline' }, items.length ? today : null, items.length ? review : null, items.length ? exportBtn : null,
-      items.length ? mdBtn : null)),
-    items.length ? statsBox : null,
-    list);
-}
-
-// ---------- configurações ----------
-async function viewSettings(view) {
-  setBackdrop(null);
-  const [cfg, st] = await Promise.all([api('/api/config'), api('/api/status')]);
-  const paths = h('textarea', { rows: '4', placeholder: 'D:\\Animes\nE:\\Séries' });
-  paths.value = cfg.library.paths.join('\n');
-  const user = h('input', { type: 'text', value: cfg.anilist.username || '', placeholder: T('set.anilist_user_ph') });
-  const options = (pairs) => pairs.map(([k, v]) => h('option', { value: k, text: v }));
-  const target = h('select', { id: 'cfg-target' }, options(Object.entries(LANGS)));
-  target.value = cfg.translation.target;
-  const provider = h('select', { id: 'cfg-provider' }, options(cfg.llm.providers.map((p) => [p.id, p.label])));
-  provider.value = cfg.llm.provider;
-  const key = h('input', { id: 'cfg-key', name: 'aiyori-llm-key', type: 'password', autocomplete: 'new-password',
-    'data-lpignore': 'true', 'data-1p-ignore': 'true', spellcheck: 'false' });
-  const model = h('input', { id: 'cfg-model', type: 'text', spellcheck: 'false' });
-  const clearKey = h('input', { id: 'cfg-clear', type: 'checkbox' });
-  const clearRow = h('label', { class: 'inline' }, clearKey, h('span', { text: T('set.clear_key') }));
-  const syncProvider = () => {
-    const p = cfg.llm.providers.find((x) => x.id === provider.value);
-    key.value = ''; clearKey.checked = false;
-    key.placeholder = p.has_api_key ? T('set.key_saved') : T('set.key_paste');
-    model.value = p.model; model.placeholder = T('set.model_default', { name: p.default_model });
-    clearRow.hidden = !p.has_api_key;
-  };
-  provider.addEventListener('change', syncProvider);
-  syncProvider();
-  const dl = downloadsSettings(cfg, st);
-  const video = videoSettings(cfg);
-  const subs = subtitleSettings(cfg);
-  const tts = ttsSettings(cfg);
-  const extPl = extPlayerSettings(cfg);
-  const dynCover = h('input', { id: 'cfg-dyn-cover', type: 'checkbox' });
-  dynCover.checked = !cfg.appearance || cfg.appearance.dynamic_cover_accent !== false;
-  let selectedTheme = (cfg.appearance && cfg.appearance.theme) || 'aiyori';
-  let selectedAccent = (cfg.appearance && cfg.appearance.accent) || 'sapphire';
-  const themeBtns = [
-    ['aiyori', 'theme.aiyori', 'theme.aiyori_d'],
-    ['dark', 'theme.dark', 'theme.dark_d'],
-    ['light', 'theme.light', 'theme.light_d'],
-  ].map(([id, keyName, descKey]) =>
-    h('button', { type: 'button', class: 'theme-pill', role: 'radio', id: `cfg-theme-${id}`,
-      'aria-checked': String(selectedTheme === id),
-      onclick: async () => {
-        selectedTheme = id;
-        themeBtns.forEach((btn, i) => btn.setAttribute('aria-checked', String(['aiyori', 'dark', 'light'][i] === id)));
-        if (window.AiyoriPrefs) await window.AiyoriPrefs.set({ theme: id });
-      } },
-    h('span', { class: `theme-swatch ${id}`, 'aria-hidden': 'true' }),
-    h('span', { class: 'theme-pill-txt' },
-      h('b', { text: T(keyName) }),
-      h('small', { class: 'muted', text: T(descKey) }))));
-  const accentKeys = window.AiyoriPrefs ? Object.keys(window.AiyoriPrefs.ACCENTS) : ['sapphire', 'violet', 'emerald', 'rose', 'amber'];
-  const custom = accentCustomPicker(selectedAccent, (hex) => pickAccent(hex));
-  const markAccent = (id) => {
-    accentBtns.forEach((btn, i) => btn.setAttribute('aria-checked', String(accentKeys[i] === id)));
-    custom.setChecked(isHexColor(id));
-  };
-  async function pickAccent(id) {
-    selectedAccent = id;
-    markAccent(id);
-    if (window.AiyoriPrefs) await window.AiyoriPrefs.set({ accent: id });
-  }
-  const accentBtns = accentKeys.map((id) =>
-    h('button', { type: 'button', class: 'accent-pill', role: 'radio', id: `cfg-accent-${id}`,
-      'aria-checked': String(selectedAccent === id), onclick: () => pickAccent(id) },
-    h('span', { class: `accent-swatch ${id}`, 'aria-hidden': 'true' }),
-    h('span', { text: T(`accent.${id}`) })));
-
-  const state = h('span', {});
-  const stateRow = h('div', { class: 'status' }, h('span', { class: 'dot' }), state);
-  const showState = (s) => {
-    const v = engineView(s);
-    stateRow.className = `status ${v.ok ? 'ok' : 'off'}`;
-    state.textContent = `${v.label} — ${v.hint}`;
-  };
-  showState(st);
-
-  const save = async () => {
-    try {
-      const next = await api('/api/config', { method: 'POST', body: {
-        library: { paths: paths.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) },
-        anilist: { username: user.value.trim() },
-        translation: { target: target.value },
-        downloads: dl.value(),
-        ...video.value(),
-        subtitles: subs.value(),
-        tts: tts.value(),
-        ...extPl.value(),
-        appearance: { accent: selectedAccent, theme: selectedTheme, dynamic_cover_accent: dynCover.checked },
-        llm: { provider: provider.value, api_key: key.value.trim(), model: model.value.trim(), clear_api_key: clearKey.checked } } });
-      Object.assign(cfg, next);
-      syncProvider();
-      toast(T('set.saved'), 'ok');
-      video.refresh();
-      subs.sync();
-      tts.sync();
-      if (window.AiyoriPrefs) await window.AiyoriPrefs.load(true);
-      showState(await refreshStatus());
-      return true;
-    } catch (e) { toast(e.message, 'bad'); return false; }
-  };
-
-  const result = h('p', { class: 'test-result', id: 'cfg-test-result', 'aria-live': 'polite' });
-  const testBtn = h('button', { class: 'btn', type: 'button', id: 'cfg-test', text: T('set.test') });
-  testBtn.addEventListener('click', async (e) => {
-    e.preventDefault();
-    testBtn.disabled = true;
-    result.className = 'test-result'; result.textContent = T('set.testing');
-    try {
-      if (!(await save())) { result.textContent = ''; return; }
-      const r = await api('/api/engine/test', { method: 'POST' });
-      const meta = [r.model || '', r.latency_ms != null ? `${r.latency_ms} ms` : ''].filter(Boolean).join(' · ');
-      result.className = `test-result ${r.ok ? '' : 'bad'}`;
-      result.textContent = r.ok
-        ? `✓ ${r.label}${meta ? ` (${meta})` : ''}: “${r.sample}” → “${r.translation}”`
-        : `✗ ${r.label}${r.model ? ` (${r.model})` : ''}: ${r.error}`;
-    } catch (err) { result.className = 'test-result bad'; result.textContent = err.message; }
-    finally { testBtn.disabled = false; }
-  });
-
-  const appearancePanel = h('div', { class: 'panel glass', id: 'appearance-panel' }, h('h3', { text: T('set.appearance_keys') }),
-    h('div', { class: 'field' }, h('label', { text: T('theme.label') }),
-      h('div', { class: 'theme-pills', role: 'radiogroup', 'aria-label': T('theme.label') }, themeBtns)),
-    h('div', { class: 'field' }, h('label', { text: T('ob.accent') }),
-      h('div', { class: 'accent-pills', role: 'radiogroup', 'aria-label': T('ob.accent') }, accentBtns, custom.el)),
-    h('label', { class: 'inline' }, dynCover, h('span', { text: T('set.dyn_cover') })),
-    h('div', { class: 'inline' },
-      h('button', { class: 'btn', type: 'button', id: 'cfg-shortcuts', text: T('sc.open_btn'),
-        onclick: () => { if (window.AiyoriShortcuts) window.AiyoriShortcuts.openModal(); } })));
-
-  const field = (label, control, help) => h('div', { class: 'field' }, h('label', { text: label }), control, help ? h('small', { text: help }) : null);
-  const panel = (title, ...kids) => h('div', { class: 'panel glass' }, h('h3', { text: title }), ...kids);
-  const tabs = settingsTabs([
-    ['appearance', 'set.tab.appearance', [uiLanguagePanel(), appearancePanel,
-      cfg.is_local ? panel(T('set.welcome'), h('p', { class: 'muted', text: T('set.welcome_d') }),
-        h('button', { class: 'btn', type: 'button', id: 'cfg-onboarding', text: T('set.redo'), onclick: () => window.AiyoriOnboarding.open() })) : null]],
-    ['player', 'set.tab.player', [extPl.el, tts.el,
-      panel(T('set.study'), field(T('set.translate_to'), target, T('set.translate_to_help'))), subs.el]],
-    ['engine', 'set.tab.engine', [panel(T('set.engine'),
-      field(T('set.provider'), provider, T('set.provider_help')),
-      field(T('set.api_key'), key, T('set.api_key_help')),
-      clearRow,
-      field(T('set.model'), model),
-      stateRow,
-      h('div', { class: 'inline' }, testBtn),
-      result)]],
-    ['library', 'set.tab.library', [panel(T('set.library'), field(T('set.paths'), paths, T('set.paths_help'))),
-      panel('AniList', field(T('set.anilist_user'), user)), dl.el, mobileSettings(cfg)]],
-    ['data', 'set.tab.data', [video.el, cfg.is_local ? dataPanel(st.version) : null]],
-  ]);
-  put(view,
-    h('h2', { text: T('set.title') }),
-    tabs,
-    h('div', { class: 'inline settings-save' }, h('button', { class: 'btn primary', type: 'button', onclick: save, text: T('set.save') }),
-      h('button', { class: 'btn ghost', type: 'button', onclick: async () => { if (await save()) scan(); }, text: T('set.save_scan') }),
-      h('span', { class: 'muted', text: `Aiyori Hub v${st.version}` })));
-}
-
-const SET_TAB_LS = 'aiyori-hub-settab';
-/** Abas de Configurações (role=tablist, setas ←/→, aba ativa lembrada na sessão). Os painéis só mudam de lugar. */
-function settingsTabs(defs) {
-  let saved = '';
-  try { saved = sessionStorage.getItem(SET_TAB_LS) || ''; } catch { /* sem storage */ }
-  const ids = defs.map((d) => d[0]);
-  let active = ids.includes(saved) ? saved : ids[0];
-  const btns = []; const panes = [];
-  const select = (id, focus) => {
-    active = id;
-    try { sessionStorage.setItem(SET_TAB_LS, id); } catch { /* sem storage */ }
-    btns.forEach((b, i) => {
-      const on = ids[i] === id;
-      b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1;
-      if (on) { if (focus) b.focus(); b.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
-    });
-    panes.forEach((p, i) => { p.hidden = ids[i] !== id; });
-  };
-  defs.forEach(([id, key, kids]) => {
-    btns.push(h('button', { type: 'button', class: 'set-tab', role: 'tab', id: `set-tab-${id}`, 'aria-controls': `set-pane-${id}`,
-      text: T(key), onclick: () => select(id) }));
-    panes.push(h('div', { class: 'set-pane', role: 'tabpanel', id: `set-pane-${id}`, 'aria-labelledby': `set-tab-${id}` }, kids.filter(Boolean)));
-  });
-  const bar = h('div', { class: 'set-tabs', role: 'tablist', 'aria-label': T('set.tabs_aria') }, btns);
-  bar.addEventListener('keydown', (e) => {
-    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-    if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); select(ids[e.key === 'Home' ? 0 : ids.length - 1], true); return; }
-    if (!step) return;
-    e.preventDefault();
-    select(ids[(ids.indexOf(active) + step + ids.length) % ids.length], true);
-  });
-  select(active, false);
-  return h('div', { class: 'set-tabs-wrap' }, bar, panes);
-}
-
-const isHexColor = (v) => /^#[0-9a-fA-F]{6}$/.test(v || '');
-/** Chip “Personalizada”: seletor nativo + campo #RRGGBB, sincronizados; só aplica valores válidos. */
-function accentCustomPicker(current, onPick) {
-  const start = isHexColor(current) ? current.toUpperCase() : '#0474C4';
-  const swatch = h('span', { class: 'accent-swatch custom', 'aria-hidden': 'true' });
-  const color = h('input', { type: 'color', id: 'cfg-accent-color', value: start.toLowerCase(), 'aria-label': T('accent.custom') });
-  const hex = h('input', { type: 'text', id: 'cfg-accent-hex', class: 'accent-hex', value: start, maxlength: '7', spellcheck: 'false',
-    autocomplete: 'off', placeholder: '#RRGGBB', 'aria-label': T('accent.hex'), title: T('accent.hex') });
-  const pill = h('label', { class: 'accent-pill accent-custom', role: 'radio', id: 'cfg-accent-custom', 'aria-checked': String(isHexColor(current)) },
-    swatch, color, h('span', { text: T('accent.custom') }), hex);
-  pill.addEventListener('click', (e) => {
-    if (e.target !== hex && pill.getAttribute('aria-checked') !== 'true' && isHexColor(hex.value)) onPick(hex.value.toUpperCase());
-  });
-  const paint = (v) => { swatch.style.background = v; };
-  paint(start);
-  const preview = (v) => { if (window.AiyoriPrefs) window.AiyoriPrefs.applyAccent(v); paint(v); };
-  color.addEventListener('input', () => { const v = color.value.toUpperCase(); hex.value = v; hex.removeAttribute('aria-invalid'); preview(v); });
-  color.addEventListener('change', () => onPick(color.value.toUpperCase()));
-  hex.addEventListener('input', () => {
-    let v = hex.value.trim();
-    if (v && v[0] !== '#') v = `#${v}`;
-    const ok = isHexColor(v);
-    hex.setAttribute('aria-invalid', String(!ok && v.length >= 7));
-    if (ok) { color.value = v.toLowerCase(); preview(v.toUpperCase()); }
-  });
-  hex.addEventListener('change', () => {
-    let v = hex.value.trim();
-    if (v && v[0] !== '#') v = `#${v}`;
-    if (isHexColor(v)) { hex.value = v.toUpperCase(); onPick(v.toUpperCase()); }
-    else toast(T('accent.invalid'), 'bad');
-  });
-  return { el: pill, setChecked: (on) => pill.setAttribute('aria-checked', String(on)) };
-}
-
-/** Idioma da INTERFACE (separado do idioma das legendas/tradução): troca ao vivo e persiste em ui_language. */
-function uiLanguagePanel() {
-  const i18n = window.AiyoriI18n;
-  const sel = h('select', { id: 'cfg-ui-lang' }, i18n.codes().map((c) => h('option', { value: c, text: i18n.names[c] })));
-  sel.value = i18n.lang;
-  sel.addEventListener('change', () => window.AiyoriPrefs.setLanguage(sel.value));
-  return h('div', { class: 'panel glass', id: 'ui-lang-panel' }, h('h3', { text: T('set.ui_lang') }),
-    h('div', { class: 'field' }, h('label', { text: T('set.ui_lang_field') }), sel, h('small', { text: T('set.ui_lang_help') })));
-}
-
-/** Painel “Acesso no Celular (Wi-Fi)”: opt-in, QR Code SVG, URL copiável, PIN e regenerar. */
-function mobileSettings(cfg) {
-  const sw = h('input', { id: 'cfg-lan', type: 'checkbox', role: 'switch' });
-  sw.checked = !!cfg.lan_enabled;
-  const body = h('div', { class: 'lan-body' });
-  const el = h('div', { class: 'panel glass', id: 'lan-panel' }, h('h3', { text: T('lan.title') }),
-    h('label', { class: 'switch-row' }, sw, h('span', { class: 'switch', 'aria-hidden': 'true' }),
-      h('span', { text: T('lan.allow') })),
-    body);
-  const copy = async (text, input) => {
-    try { await navigator.clipboard.writeText(text); toast(T('lan.copied'), 'ok'); }
-    catch { input.select(); toast(T('lan.copy_manual')); }
-  };
-  const render = async () => {
-    let info;
-    try { info = await api('/api/network/info'); } catch (e) { put(body, h('p', { class: 'muted', text: e.message })); return; }
-    if (!info.local) {
-      put(body, h('p', { class: 'muted', text: T('lan.on_phone') }));
-      sw.disabled = true;
-      return;
-    }
-    const notes = [
-      h('span', { class: `lan-bind-badge ${info.listening_lan ? 'ok' : 'warn'}`, id: 'lan-bind-badge',
-        text: info.listening_lan
-          ? T('lan.bind_active', { host: info.listening_host || info.bind_host, port: info.port })
-          : T('lan.bind_local', { host: info.listening_host || info.bind_host, port: info.port }) }),
-    ];
-    if (info.restart_required) {
-      notes.push(h('p', { class: 'lan-warn', id: 'lan-restart', text: info.lan_enabled
-        ? T('lan.restart_on')
-        : T('lan.restart_off') }));
-    }
-    if (!info.lan_enabled) { put(body, notes, h('p', { class: 'muted', text: T('lan.off') })); return; }
-    if (!info.ips.length) { put(body, notes, h('p', { class: 'lan-warn', text: T('lan.no_net') })); return; }
-    const urlIn = h('input', { type: 'text', id: 'lan-url', readonly: true, value: info.pair_url, spellcheck: 'false' });
-    const qr = h('img', { class: 'lan-qr', id: 'lan-qr', alt: T('lan.qr_alt'), src: `/api/network/qr?v=${Date.now()}` });
-    const rotate = h('button', { class: 'btn', type: 'button', id: 'lan-rotate', text: T('lan.rotate') });
-    rotate.addEventListener('click', async () => {
-      rotate.disabled = true;
-      try { await api('/api/network/rotate-token', { method: 'POST' }); toast(T('lan.rotated'), 'ok'); await render(); }
-      catch (e) { toast(e.message, 'bad'); rotate.disabled = false; }
-    });
-    const extraUrls = (info.lan_urls || []).slice(1).map((u) => {
-      const altIn = h('input', { type: 'text', readonly: true, value: u, spellcheck: 'false' });
-      return h('div', { class: 'inline lan-copy' }, altIn, h('button', { class: 'btn ghost', type: 'button', text: T('lan.copy'), onclick: () => copy(u, altIn) }));
-    });
-    const fwIn = info.firewall_cmd ? h('input', { type: 'text', id: 'lan-fw-cmd', readonly: true, value: info.firewall_cmd, spellcheck: 'false' }) : null;
-    put(body, notes, h('div', { class: 'lan-grid' }, h('div', { class: 'lan-qr-wrap' }, qr),
-      h('div', { class: 'lan-info' },
-        h('p', { text: T('lan.howto') }),
-        h('div', { class: 'inline lan-copy' }, urlIn, h('button', { class: 'btn ghost', type: 'button', text: T('lan.copy'), onclick: () => copy(info.pair_url, urlIn) })),
-        extraUrls.length ? h('div', { class: 'lan-alt-urls' }, h('small', { class: 'muted', text: T('lan.alt_ips') }), extraUrls) : null,
-        h('p', {}, T('lan.pin'), h('b', { class: 'lan-pin', id: 'lan-pin', text: info.pin })),
-        h('div', { class: 'inline' }, rotate),
-        h('div', { class: 'lan-fw-box' },
-          h('small', { class: 'muted', text: T('lan.fw_hint', { port: info.port }) }),
-          fwIn ? h('div', { class: 'lan-fw-cmd' }, fwIn,
-            h('button', { class: 'btn ghost', type: 'button', text: T('lan.copy_fw'), onclick: () => copy(info.firewall_cmd, fwIn) })) : null))));
-  };
-  sw.addEventListener('change', async () => {
-    sw.disabled = true;
-    try { const next = await api('/api/config', { method: 'POST', body: { lan_enabled: sw.checked } }); cfg.lan_enabled = next.lan_enabled; await render(); }
-    catch (e) { sw.checked = !sw.checked; toast(e.message, 'bad'); }
-    sw.disabled = false;
-  });
-  render();
-  return el;
-}
-
-/** Painel “Legendas prontas”: faixa dupla antes da IA + chaves gratuitas (nunca voltam do servidor). */
-function subtitleSettings(cfg) {
-  const prefer = h('input', { id: 'cfg-subs-prefer', type: 'checkbox' });
-  const keys = cfg.subtitles.providers.map((p) => ({ p, input: h('input', { id: `cfg-subs-${p.id}`, name: `aiyori-subs-${p.id}`,
-    type: 'password', autocomplete: 'new-password', 'data-lpignore': 'true', 'data-1p-ignore': 'true', spellcheck: 'false' }) }));
-  const clear = h('input', { id: 'cfg-subs-clear', type: 'checkbox' });
-  const sync = () => {
-    prefer.checked = cfg.subtitles.prefer_embedded !== false;
-    clear.checked = false;
-    for (const k of keys) {
-      const p = cfg.subtitles.providers.find((x) => x.id === k.p.id) || k.p;
-      k.input.value = '';
-      k.input.placeholder = p.has_key ? T('set.key_saved') : T('subs.key_opt');
-    }
-  };
-  sync();
-  const el = h('div', { class: 'panel glass' }, h('h3', { text: T('subs.title') }),
-    h('label', { class: 'inline' }, prefer, h('span', { text: T('subs.prefer') })),
-    h('p', { class: 'muted', text: T('subs.help') }),
-    keys.map(({ p, input }) => h('div', { class: 'field' }, h('label', { text: T('subs.key', { label: p.label }) }), input)),
-    h('label', { class: 'inline' }, clear, h('span', { text: T('subs.clear') })));
-  const value = () => {
-    const out = { prefer_embedded: prefer.checked, clear_keys: clear.checked };
-    for (const { p, input } of keys) if (input.value.trim()) out[`${p.id}_key`] = input.value.trim();
-    return out;
-  };
-  return { el, value, sync };
-}
-
-function ttsSettings(cfg) {
-  const ttsCfg = cfg.tts || {};
-  const voicesMap = { ...(ttsCfg.voices || {}) };
-  const engine = h('select', { id: 'cfg-tts-engine' },
-    h('option', { value: 'edge', text: T('tts.eng_edge') }),
-    h('option', { value: 'kokoro', text: T('tts.eng_kokoro') }),
-    h('option', { value: 'browser', text: T('tts.eng_browser') }));
-  engine.value = ttsCfg.engine || 'edge';
-  const langSel = h('select', { id: 'cfg-tts-lang' }, Object.entries(LANGS).map(([k, lbl]) => h('option', { value: k, text: lbl })));
-  langSel.value = (cfg.translation && cfg.translation.source && cfg.translation.source !== 'auto') ? cfg.translation.source : 'en';
-  const voiceSel = h('select', { id: 'cfg-tts-voice' });
-  const speedIn = h('input', { id: 'cfg-tts-speed', type: 'range', min: '0.7', max: '1.35', step: '0.05', value: String(ttsCfg.speed || 1.0) });
-  const speedVal = h('span', { class: 'muted', text: `${Number(speedIn.value).toFixed(2)}x` });
-  speedIn.addEventListener('input', () => { speedVal.textContent = `${Number(speedIn.value).toFixed(2)}x`; });
-  const fallbackSw = h('input', { id: 'cfg-tts-fallback', type: 'checkbox' });
-  fallbackSw.checked = ttsCfg.fallback !== false;
-  const kokoroStatus = h('p', { class: 'muted', id: 'cfg-kokoro-status', text: T('a.loading') });
-  const cacheInfo = h('p', { class: 'muted', id: 'cfg-tts-cache' });
-  const installBtn = h('button', { type: 'button', class: 'btn', id: 'cfg-kokoro-install', text: T('tts.kokoro_install') });
-  const removeBtn = h('button', { type: 'button', class: 'btn ghost', id: 'cfg-kokoro-remove', text: T('tts.kokoro_remove'), hidden: true });
-  const clearCacheBtn = h('button', { type: 'button', class: 'btn ghost', id: 'cfg-tts-cache-clear', text: T('tts.cache_clear') });
-  const previewBtn = h('button', { type: 'button', class: 'btn ghost', id: 'cfg-tts-preview', text: T('tts.preview') });
-
-  let catalog = {};
-  let pollTimer = 0;
-  let previewTimer = 0;
-
-  const populateVoices = () => {
-    const entry = catalog[langSel.value] || catalog.en;
-    if (!entry) { put(voiceSel, h('option', { value: '', text: '—' })); return; }
-    put(voiceSel, entry.voices.map((v) => h('option', { value: v.id, text: `${v.label} (${v.accent} · ${v.style_tag})` })));
-    voiceSel.value = voicesMap[langSel.value] || entry.voices[0].id;
-  };
-  langSel.addEventListener('change', () => {
-    clearTimeout(previewTimer);
-    if (window.AiyoriTTS) window.AiyoriTTS.stop();
-    populateVoices();
-  });
-  voiceSel.addEventListener('change', () => {
-    clearTimeout(previewTimer);
-    if (window.AiyoriTTS) window.AiyoriTTS.stop();
-    if (voiceSel.value) voicesMap[langSel.value] = voiceSel.value;
-  });
-  previewBtn.addEventListener('click', () => {
-    clearTimeout(previewTimer);
-    previewTimer = setTimeout(() => {
-      const entry = catalog[langSel.value] || catalog.en;
-      const vObj = entry && entry.voices.find((x) => x.id === voiceSel.value);
-      if (window.AiyoriTTS) window.AiyoriTTS.previewVoice(langSel.value, voiceSel.value, { engine: engine.value, speed: Number(speedIn.value), sample: vObj && vObj.sample_text });
-    }, 120);
-  });
-
-  const renderStatus = (k, cache) => {
-    if (cache) cacheInfo.textContent = T('tts.cache_info', { n: cache.files || 0, size: fmtSize(cache.bytes || 0) });
-    if (!k) return;
-    if (k.state === 'downloading' || k.state === 'installing') {
-      kokoroStatus.textContent = T('tts.kokoro_busy', { pct: k.percent || 0 });
-      installBtn.disabled = true; removeBtn.hidden = true;
-      clearTimeout(pollTimer);
-      pollTimer = setTimeout(() => { if (el.isConnected) refresh(); }, 1500);
-    } else if (k.ready) {
-      kokoroStatus.textContent = T('tts.kokoro_ready', { size: fmtSize(k.bytes || 0) });
-      installBtn.hidden = true; removeBtn.hidden = false; installBtn.disabled = false;
-    } else if (k.state === 'error') {
-      kokoroStatus.textContent = T('tts.kokoro_err', { err: k.error || 'erro' });
-      installBtn.hidden = false; installBtn.disabled = false; removeBtn.hidden = true;
-    } else {
-      kokoroStatus.textContent = T('tts.kokoro_missing');
-      installBtn.hidden = false; installBtn.disabled = false; removeBtn.hidden = true;
-    }
-  };
-
-  const refresh = async () => {
-    try {
-      const d = await api('/api/tts/voices');
-      catalog = d.catalog || {};
-      populateVoices();
-      renderStatus(d.kokoro, d.cache);
-    } catch (e) { kokoroStatus.textContent = e.message; }
-  };
-
-  installBtn.addEventListener('click', async () => {
-    installBtn.disabled = true;
-    try { renderStatus(await api('/api/tts/kokoro/install', { method: 'POST' }), null); }
-    catch (e) { toast(e.message, 'bad'); installBtn.disabled = false; }
-  });
-  removeBtn.addEventListener('click', async () => {
-    removeBtn.disabled = true;
-    try { renderStatus(await api('/api/tts/kokoro', { method: 'DELETE' }), null); toast(T('tts.kokoro_removed'), 'ok'); }
-    catch (e) { toast(e.message, 'bad'); }
-    removeBtn.disabled = false;
-  });
-  clearCacheBtn.addEventListener('click', async () => {
-    clearCacheBtn.disabled = true;
-    try { const r = await api('/api/tts/cache', { method: 'DELETE' }); renderStatus(null, r.cache); toast(T('tts.cache_cleared'), 'ok'); }
-    catch (e) { toast(e.message, 'bad'); }
-    clearCacheBtn.disabled = false;
-  });
-
-  const el = h('div', { class: 'panel glass', id: 'tts-panel' }, h('h3', { text: T('tts.title') }),
-    h('div', { class: 'field' }, h('label', { text: T('tts.engine') }), engine),
-    h('div', { class: 'tts-grid' },
-      h('div', { class: 'field' }, h('label', { text: T('tts.lang') }), langSel),
-      h('div', { class: 'field' }, h('label', { text: T('tts.voice') }), h('div', { class: 'inline' }, voiceSel, previewBtn))),
-    h('div', { class: 'field' }, h('label', { text: T('tts.speed') }), h('div', { class: 'inline' }, speedIn, speedVal)),
-    h('label', { class: 'inline' }, fallbackSw, h('span', { text: T('tts.fallback') })),
-    h('hr', { class: 'tts-sep' }),
-    h('strong', { text: T('tts.kokoro_title') }),
-    kokoroStatus,
-    cfg.is_local ? h('div', { class: 'inline' }, installBtn, removeBtn) : null,
-    cacheInfo,
-    cfg.is_local ? h('div', { class: 'inline' }, clearCacheBtn) : null);
-
-  refresh();
-  return {
-    el,
-    sync: () => refresh(),
-    value: () => ({ engine: engine.value, voices: voicesMap, speed: Number(speedIn.value), fallback: fallbackSw.checked }),
-  };
-}
-
-/** Painel "Player (Integrado / Externo)": MPV / VLC / MPC-HC / Customizado no computador local. */
-function extPlayerSettings(cfg) {
-  const mode = h('select', { id: 'cfg-playback-mode' },
-    h('option', { value: 'web', text: T('ext.mode_web') }),
-    h('option', { value: 'external', text: T('ext.mode_ext') }));
-  mode.value = cfg.playback_mode || 'web';
-  const playerSel = h('select', { id: 'cfg-ext-player' },
-    h('option', { value: 'mpv', text: 'MPV' }),
-    h('option', { value: 'vlc', text: 'VLC' }),
-    h('option', { value: 'mpchc', text: 'MPC-HC' }),
-    h('option', { value: 'custom', text: T('ext.custom') }));
-  playerSel.value = cfg.external_player || 'mpv';
-  const pathIn = h('input', { id: 'cfg-ext-path', type: 'text', value: cfg.external_player_path || '',
-    placeholder: T('ext.path_ph'), spellcheck: 'false' });
-  const argsIn = h('input', { id: 'cfg-ext-args', type: 'text', value: cfg.external_player_args || '',
-    placeholder: T('ext.args_ph'), spellcheck: 'false' });
-  const detList = h('div', { class: 'inline', id: 'cfg-ext-detected' });
-  const detBtn = h('button', { type: 'button', class: 'btn', id: 'cfg-ext-detect', text: T('ext.detect') });
-  detBtn.addEventListener('click', async () => {
-    detBtn.disabled = true;
-    try {
-      const r = await api('/api/player/external/detect');
-      const found = Object.entries(r.players || {}).filter(([, v]) => v && v.available);
-      if (!found.length) {
-        put(detList, h('small', { class: 'muted', text: T('ext.none_found') }));
-      } else {
-        put(detList, found.map(([k, v]) => h('button', {
-          type: 'button', class: 'btn ghost', text: `✓ ${k.toUpperCase()}`,
-          title: v.path,
-          onclick: () => { playerSel.value = k; pathIn.value = v.path; },
-        })));
-      }
-    } catch (e) { toast(e.message, 'bad'); }
-    detBtn.disabled = false;
-  });
-
-  const el = h('div', { class: 'panel glass', id: 'ext-player-panel' }, h('h3', { text: T('ext.title') }),
-    !cfg.is_local ? h('p', { class: 'muted', text: T('ext.local_only') }) : null,
-    h('div', { class: 'tts-grid' },
-      h('div', { class: 'field' }, h('label', { text: T('ext.mode_label') }), mode),
-      h('div', { class: 'field' }, h('label', { text: T('ext.player_label') }), playerSel)),
-    h('div', { class: 'field' }, h('label', { text: T('ext.path_label') }), pathIn),
-    h('div', { class: 'field' }, h('label', { text: T('ext.args_label') }), argsIn),
-    cfg.is_local ? h('div', { class: 'inline' }, detBtn, detList) : null,
-    h('small', { class: 'muted', text: T('ext.note') }));
-
-  return {
-    el,
-    value: () => ({
-      playback_mode: mode.value,
-      external_player: playerSel.value,
-      external_player_path: pathIn.value.trim(),
-      external_player_args: argsIn.value.trim(),
-    }),
-  };
-}
-
-/** Painel “Vídeo e cache”: encoder, limite, pré-conversão e limpeza dos MP4 preparados. */
-function videoSettings(cfg) {
-  const encoder = h('select', { id: 'cfg-encoder' }, h('option', { value: 'auto', text: T('a.encoder_auto') }), h('option', { value: 'cpu', text: T('a.encoder_cpu') }));
-  encoder.value = cfg.video_encoder;
-  const limit = h('input', { id: 'cfg-cache-gb', type: 'number', min: '0', step: 'any' });
-  limit.value = String(cfg.media_cache_max_gb);
-  const auto = h('input', { id: 'cfg-auto-transcode', type: 'checkbox' });
-  auto.checked = !!cfg.auto_transcode_after_download;
-  const preprep = h('input', { id: 'cfg-preprepare-next', type: 'checkbox' });
-  preprep.checked = cfg.preprepare_next_episode !== false;
-  const found = h('p', { class: 'muted', id: 'cfg-encoder-found', text: T('a.detecting') });
-  const usage = h('p', { class: 'muted', id: 'cfg-cache-usage' });
-  const size = (b) => (b ? fmtSize(b) : '0 B');
-  const show = (s) => {
-    const inUse = s.encoder !== s.detected ? T('set.enc_in_use', { enc: s.encoder }) : '';
-    found.textContent = T('set.enc_found', { enc: s.detected, extra: inUse });
-    usage.textContent = T('set.cache_usage', { n: s.files, size: size(s.bytes), limit: s.limit_bytes ? size(s.limit_bytes) : T('set.unlimited') });
-  };
-  const refresh = async () => { try { show(await api('/api/cache/stats')); } catch (e) { found.textContent = e.message; } };
-  const clear = h('button', { class: 'btn', type: 'button', id: 'cfg-cache-clear', text: T('a.clear_cache') });
-  clear.addEventListener('click', async () => {
-    clear.disabled = true;
-    try {
-      const r = await api('/api/cache/clear', { method: 'POST' });
-      show(r);
-      toast(T('set.cache_cleared', { n: r.removed, kept: r.kept ? T('set.cache_kept', { k: r.kept }) : '' }), 'ok');
-    } catch (e) { toast(e.message, 'bad'); }
-    clear.disabled = false;
-  });
-  const field = (label, control, help) => h('div', { class: 'field' }, h('label', { text: label }), control, h('small', { text: help }));
-  const el = h('div', { class: 'panel glass' }, h('h3', { text: T('a.video_cache') }), found,
-    field(T('set.video_conv'), encoder, T('set.video_conv_d')),
-    field(T('set.cache_limit'), limit, T('set.cache_limit_d')),
-    h('label', { class: 'inline' }, auto, h('span', { text: T('a.pre_convert') })),
-    h('label', { class: 'inline' }, preprep, h('span', { text: T('set.preprepare_next') })),
-    usage, h('div', { class: 'inline' }, clear),
-    h('small', { class: 'muted', text: T('a.cache_note') }));
-  refresh();
-  return { el, refresh, value: () => ({ video_encoder: encoder.value, auto_transcode_after_download: auto.checked,
-    preprepare_next_episode: preprep.checked, media_cache_max_gb: Math.max(0, Number(limit.value) || 0) }) };
 }
 
 // ---------- match manual ----------
@@ -2146,9 +1181,17 @@ function engineView(st) {
     : { ok: false, label: T('eng.nokey'), hint: T('eng.nokey_hint') };
 }
 
+function setRemoteActive(on) {
+  const active = Boolean(on);
+  document.querySelectorAll('[data-remote-dot]').forEach((el) => { el.hidden = !active; });
+  const moreBtn = document.getElementById('more-btn');
+  if (moreBtn) moreBtn.classList.toggle('has-remote-live', active);
+}
+
 async function refreshStatus() {
   const el = document.getElementById('aiyori-status');
   const side = document.getElementById('side-status');
+  api('/api/remote/status').then((r) => setRemoteActive(Boolean(r && r.producer_connected))).catch(() => setRemoteActive(false));
   try {
     const st = await api('/api/status');
     const v = engineView(st);
@@ -2171,19 +1214,55 @@ async function refreshStatus() {
   }
 }
 
+// ---------- ciclo de vida por tela ----------
+/** Tudo o que uma tela registra aqui (listeners, intervalos, timeouts, observers, fetch com `signal`) é
+ *  desfeito de uma vez quando `route()` troca de tela: um AbortController por view, sem limpeza manual. */
+let viewCtl = new AbortController();
+const viewScope = {
+  get signal() { return viewCtl.signal; },
+  onAbort(fn) { viewCtl.signal.addEventListener('abort', fn, { once: true }); },
+  on(target, type, fn, opts = {}) { target.addEventListener(type, fn, { ...opts, signal: viewCtl.signal }); },
+  interval(fn, ms) { const id = setInterval(fn, ms); viewScope.onAbort(() => clearInterval(id)); return id; },
+  timeout(fn, ms) { const id = setTimeout(fn, ms); viewScope.onAbort(() => clearTimeout(id)); return id; },
+  observe(obs) { viewScope.onAbort(() => obs.disconnect()); return obs; },
+};
+function resetViewScope() { viewCtl.abort(); viewCtl = new AbortController(); }
+
+/** Intervalo global que não roda com a aba/janela oculta e recupera o atraso ao voltar. */
+function visibleInterval(fn, ms) {
+  let last = Date.now();
+  const tick = () => { if (!document.hidden) { last = Date.now(); fn(); } };
+  setInterval(tick, ms);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - last >= ms) tick(); });
+}
+
 // ---------- roteador ----------
 function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 
-const MORE_PAGES = new Set(['calendar', 'discover', 'lists', 'providers', 'settings']);
+const MORE_PAGES = new Set(['calendar', 'discover', 'lists', 'providers', 'settings', 'offline', 'remote']);
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-/** Entrada escalonada (só transform/opacity) dos cards de um contêiner. */
+/** Entrada escalonada (só transform/opacity) dos cards de um contêiner.
+ *  Só os cards dentro da viewport animam: os de fora (carrosséis, fim da grade) ganham `.no-enter` e não
+ *  disparam animação nenhuma — antes eram centenas de animações com atraso por rota (≈200 recálculos de
+ *  estilo por troca de tela). Leitura de todos os retângulos primeiro e escrita depois (um layout só). */
+const ENTER_SEL = '.card, .cw, .ep, .vocab-item, .dl, .panel, .cat, .cinema-card, .cinema-ep, .cinema-rel, .cinema-addon-box';
 function animateIn(root) {
   if (!root || reducedMotion()) return;
   root.classList.remove('view-enter');
+  const items = root.querySelectorAll(ENTER_SEL);
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const inView = Array.from(items, (c) => {
+    const r = c.getBoundingClientRect();
+    return r.width > 0 && r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw;
+  });
+  let n = 0;
+  items.forEach((c, i) => {
+    if (inView[i]) { c.classList.remove('no-enter'); c.style.setProperty('--i', String(Math.min(n++, 14))); }
+    else c.classList.add('no-enter');
+  });
   void root.offsetWidth;                       // reinicia a animação
   root.classList.add('view-enter');
-  root.querySelectorAll('.card, .cw, .ep, .vocab-item, .dl, .panel, .cat').forEach((c, i) => c.style.setProperty('--i', String(Math.min(i, 14))));
 }
 
 /** Fecha com animação (classe .closing) e só então aplica hidden; reabrir no meio cancela. */
@@ -2206,9 +1285,25 @@ function setTopLoading(on) {
   }
 }
 
+/** Único ponto que liga/desliga o Modo Cinema: só existe em `#/movies*`. */
+function syncAppMode() {
+  // Downloads/Configurações abertos a partir do Cinema ficam no Cinema (rota espelho, preserva ?tab=…)
+  if (document.documentElement.dataset.appMode === 'cinema' && /^#\/(downloads|settings)($|\?)/.test(location.hash)) {
+    history.replaceState(null, '', `#/movies/${location.hash.slice(2)}`);
+  }
+  const isCinema = /^#\/movies($|[/?])/.test(location.hash);
+  const was = document.documentElement.dataset.appMode === 'cinema';
+  window.AiyoriAccent.setAppMode(isCinema ? 'cinema' : 'anime');
+  if (!isCinema && window.AiyoriPrefs) window.AiyoriPrefs.reapply();
+  if (was !== isCinema) document.getElementById('backdrop').classList.remove('on');
+  return isCinema;
+}
+
 let routeSeq = 0;
 async function route() {
   HoverPreview.hideNow();
+  resetViewScope();                            // listeners/timers/observers da tela anterior
+
   // cada navegação ganha um <main> novo: uma tela lenta de rota anterior (ex.: AniList) termina no nó antigo, já
   // descartado, em vez de sobrescrever a tela atual (corrida entre rotas, também ao trocar o idioma da interface)
   const stale = document.getElementById('view');
@@ -2217,13 +1312,33 @@ async function route() {
   view.classList.remove('has-media-accent');
   stale.replaceWith(view);
   const seq = ++routeSeq;
+  const isCinema = syncAppMode();
   const rawHash = (location.hash || '#/library').slice(2);
   const [hashPath, hashQuery] = rawHash.split('?');
-  const [, page = 'library', arg = ''] = `/${hashPath}`.split('/');
+  let [, page = 'library', arg = '', arg2 = ''] = `/${hashPath}`.split('/');
+  if (page === 'movies' && ['downloads', 'settings', 'notebook'].includes(arg)) [page, arg] = [arg, ''];
   const queryParams = new URLSearchParams(hashQuery || '');
+  document.querySelectorAll('a[href$="/downloads"], a[href$="/settings"]').forEach((a) => {
+    if (a.closest('.sidebar, .bottom-nav, #more-sheet')) a.setAttribute('href', `${isCinema ? '#/movies' : '#'}/${a.getAttribute('href').split('/').pop()}`);
+  });
+  document.querySelectorAll('[data-app-switch]').forEach((el) => {
+    const on = el.dataset.appSwitch === (isCinema ? 'cinema' : 'anime');
+    el.classList.toggle('active', on);
+    if (on) el.setAttribute('aria-current', 'true'); else el.removeAttribute('aria-current');
+  });
+  const mobPill = document.getElementById('mobile-mode-pill');
+  const mobLbl = document.getElementById('mobile-mode-label');
+  if (mobPill) mobPill.setAttribute('href', isCinema ? '#/library' : '#/movies');
+  if (mobLbl) mobLbl.textContent = isCinema ? T('mode.anime') : T('mode.cinema_short');
+  const topSearch = document.getElementById('search-input');
+  if (topSearch) topSearch.placeholder = T(isCinema ? 'top.search_cinema' : 'top.search');
+
   if (page !== 'discover') discoverLiveSearch = null;
+  const cinemaNavKey = isCinema && page === 'movies'
+    ? (['library', 'discover', 'addons'].includes(arg) ? `movies-${arg}` : (queryParams.get('type') === 'movie' ? 'movies-movie' : (queryParams.get('type') === 'tv' ? 'movies-tv' : 'movies-home')))
+    : (isCinema && page === 'notebook' ? 'movies-notebook' : page);
   document.querySelectorAll('nav a[data-nav], .bottom-nav [data-nav]').forEach((a) => {
-    const on = a.dataset.nav === page || (a.dataset.nav === 'more' && MORE_PAGES.has(page));
+    const on = a.dataset.nav === cinemaNavKey || (a.dataset.nav === 'more' && MORE_PAGES.has(page));
     a.classList.toggle('active', on);
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
@@ -2233,15 +1348,19 @@ async function route() {
   loading(view);
   try {
     if (page === 'library' || page === 'home') await viewLibrary(view);
+    else if (page === 'movies' && window.AiyoriMovies) await window.AiyoriMovies.viewMovies(view, arg, arg2, queryParams);
     else if (page === 'calendar' && window.AiyoriCalendar) await window.AiyoriCalendar.viewCalendar(view);
     else if (page === 'continue') await viewContinue(view);
     else if (page === 'discover') await viewDiscover(view, decodeURIComponent(arg));
     else if (page === 'lists') await viewLists(view);
     else if (page === 'notebook') await viewNotebook(view);
     else if (page === 'downloads') await viewDownloads(view);
-    else if (page === 'providers') await viewProviders(view);
+    else if (page === 'remote' && window.AiyoriRemote) await window.AiyoriRemote.view(view);
+    else if (page === 'offline' && window.AiyoriOffline) await window.AiyoriOffline.view(view);
+    else if (page === 'providers') await viewProviders(view, queryParams);
     else if (page === 'media' && /^\d+$/.test(arg)) await viewMedia(view, arg, queryParams.get('tab') || 'eps');
-    else if (page === 'settings') await viewSettings(view);
+    else if (page === 'settings' && isCinema) await window.AiyoriCinemaSettings.view(view, queryParams);
+    else if (page === 'settings') await viewSettings(view, queryParams);
     else go('#/library');
   } catch (e) {
     view.replaceChildren(h('div', { class: 'empty glass' }, h('p', { text: T('a.error', { err: e.message }) }),
@@ -2290,7 +1409,9 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('search-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const q = searchIn.value.trim();
-    if (discoverLiveSearch) discoverLiveSearch(q);
+    if (document.documentElement.dataset.appMode === 'cinema') {
+      go(q ? `#/movies?q=${encodeURIComponent(q)}` : '#/movies');
+    } else if (discoverLiveSearch) discoverLiveSearch(q);
     else if (q) go(`#/discover/${encodeURIComponent(q)}`);
     else go('#/discover');
   });
@@ -2325,123 +1446,29 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
   refreshFavorites().then(() => refreshNotifications()).catch(() => {});
-  setInterval(() => refreshNotifications().catch(() => {}), 60000);
+  visibleInterval(() => refreshNotifications().catch(() => {}), 60000);
   document.addEventListener('click', closeEpMenus);
+  // Rolagem: leitura de scrollY no rAF (1×/quadro) e classe só quando o estado muda.
+  let scrolledState = null, scrollRaf = 0;
   window.addEventListener('scroll', () => {
     HoverPreview.hideNow();
-    document.body.classList.toggle('is-scrolled', window.scrollY > 12);
+    if (scrollRaf) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = 0;
+      const s = window.scrollY > 12;
+      if (s !== scrolledState) { scrolledState = s; document.body.classList.toggle('is-scrolled', s); }
+    });
   }, { passive: true });
   // Pré-carrega mapa da biblioteca local uma vez para ícones ✓ no Calendário/Hover
   api('/api/library').then((lib) => { if (!LOCAL_MEDIA_MAP.size) syncLocalMediaMap(lib.entries); }).catch(() => {});
   window.addEventListener('hashchange', route);
+  window.addEventListener('popstate', syncAppMode);
   route();
   const poll = () => refreshStatus().catch(() => {});
   poll();
-  setInterval(poll, 30000);
+  visibleInterval(poll, 30000);
 });
 
-window.AiyoriHub = { LANGS, scan, refresh: route, api, h, put, toast, title, cover, go, setBackdrop, fadeImg, animateIn, fmtTime, speak, hideAnimated, showAnimated, reducedMotion, hasLocalEpisode };
+window.AiyoriHub = { LANGS, scan, refresh: route, api, h, put, toast, title, cover, go, setBackdrop, fadeImg, animateIn, viewScope, fmtTime, speak, hideAnimated, showAnimated, reducedMotion, hasLocalEpisode, openPlayer, createCarousel, svgIcon, speakSvgIcon, setRemoteActive, FILTER_ICONS, setDiscoverLiveSearch: (fn) => { discoverLiveSearch = fn; } };
 
 
-// ---------- pasta local em destaque ----------
-/** Botão pequeno “+ Adicionar pasta local” (só no computador; some em aparelho pareado). */
-function localAddButton() {
-  const b = h('button', { class: 'btn ghost local-add', type: 'button', id: 'local-add', hidden: true, text: T('loc.add'), onclick: openAddFolderDialog });
-  api('/api/config').then((c) => { if (c.is_local) b.hidden = false; }).catch(() => {});
-  return b;
-}
-
-function localFolderCta(lib) {
-  const add = h('button', { class: 'btn primary lg', type: 'button', id: 'local-cta-add', hidden: true, text: T('loc.add'), onclick: openAddFolderDialog });
-  api('/api/config').then((c) => { if (c.is_local) add.hidden = false; }).catch(() => {});
-  return h('section', { class: 'empty-slim glass local-cta', id: 'local-cta' },
-    h('div', { class: 'empty-slim-txt' },
-      h('b', { text: T('loc.cta_title') }),
-      h('p', { class: 'muted', text: lib.paths.length ? T('a.empty_folders') : T('a.empty_nofolder') })),
-    h('div', { class: 'inline' }, add,
-      h('a', { class: 'btn ghost', href: '#/settings', text: T('a.config_folders') }),
-      lib.paths.length ? h('button', { class: 'btn ghost', type: 'button', onclick: scan, text: T('a.scan') }) : null));
-}
-
-function openAddFolderDialog() {
-  const input = h('input', { type: 'text', id: 'local-path', placeholder: T('loc.path_ph'), autocomplete: 'off', spellcheck: 'false' });
-  const form = h('form', { method: 'dialog', class: 'dlg' },
-    h('h3', { text: T('loc.dialog_title') }),
-    h('p', { class: 'muted', text: T('loc.cta_desc') }),
-    h('div', { class: 'field' }, h('label', { text: T('loc.path_label') }), input),
-    h('div', { class: 'dlg-actions' },
-      h('button', { class: 'btn ghost', type: 'button', id: 'local-cancel', text: T('loc.cancel') }),
-      h('button', { class: 'btn primary', type: 'submit', id: 'local-confirm', text: T('loc.confirm') })));
-  const dlg = h('dialog', { class: 'glass', id: 'local-dialog' }, form);
-  const close = () => { dlg.close(); dlg.remove(); };
-  dlg.addEventListener('cancel', () => dlg.remove());
-  form.querySelector('#local-cancel').addEventListener('click', close);
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const path = input.value.trim();
-    if (!path) { toast(T('loc.empty_path'), 'bad'); return; }
-    try {
-      const cfg = await api('/api/config');
-      const paths = cfg.library.paths || [];
-      if (!paths.includes(path)) await api('/api/config', { method: 'POST', body: { library: { ...cfg.library, paths: [...paths, path] } } });
-      toast(T('loc.added'), 'ok');
-      close();
-      scan();
-    } catch (err) { toast(err.message, 'bad'); }
-  });
-  document.body.append(dlg);
-  dlg.showModal();
-  input.focus();
-}
-
-// ---------- Dados e backup · espaço em disco · logs · atualização (só no computador) ----------
-function dataPanel(version) {
-  const bytes = (b) => (b ? fmtSize(b) : '0 B');
-  const keys = h('input', { type: 'checkbox', id: 'bk-keys' });
-  const exp = h('a', { class: 'btn', id: 'bk-export', href: '/api/backup/export', download: '', text: T('bk.export') });
-  keys.addEventListener('change', () => exp.setAttribute('href', `/api/backup/export${keys.checked ? '?include_keys=1' : ''}`));
-  const file = h('input', { type: 'file', id: 'bk-file', class: 'bk-file', accept: '.zip,application/zip' });
-  const restore = h('button', { class: 'btn', type: 'button', id: 'bk-restore', text: T('bk.restore'), onclick: () => file.click() });
-  file.addEventListener('change', async () => {
-    const f = file.files[0];
-    file.value = '';
-    if (!f || !window.confirm(T('bk.restore_confirm'))) return;
-    try {
-      const r = await fetch('/api/backup/restore', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: f });
-      const d = await r.json().catch(() => null);
-      if (!r.ok) throw new Error((d && d.detail) || `HTTP ${r.status}`);
-      toast(T('bk.restored', { name: d.safety_backup }), 'ok');
-      setTimeout(() => location.reload(), 1600);
-    } catch (e) { toast(e.message, 'bad'); }
-  });
-  const rows = h('div', { class: 'st-rows', id: 'st-rows' });
-  const refresh = async () => {
-    try {
-      const s = await api('/api/storage/stats');
-      put(rows, [['video_cache', 'st.video'], ['tts_cache', 'st.tts'], ['kokoro_models', 'st.kokoro'], ['logs', 'st.logs']]
-        .map(([k, label]) => h('div', { class: 'st-row' }, h('span', { text: T(label) }), h('b', { text: bytes(s[k]) }))));
-    } catch (e) { put(rows, h('small', { class: 'muted', text: e.message })); }
-  };
-  const clear = h('button', { class: 'btn', type: 'button', id: 'st-clear', text: T('st.clear') });
-  clear.addEventListener('click', async () => {
-    clear.disabled = true;
-    try { await api('/api/storage/clear-cache', { method: 'POST', body: {} }); toast(T('st.cleared'), 'ok'); await refresh(); }
-    catch (e) { toast(e.message, 'bad'); }
-    clear.disabled = false;
-  });
-  const logs = h('button', { class: 'btn ghost', type: 'button', id: 'st-open-logs', text: T('st.open_logs') });
-  logs.addEventListener('click', async () => { try { await api('/api/system/open-logs', { method: 'POST' }); } catch (e) { toast(e.message, 'bad'); } });
-  const upd = h('div', { class: 'upd-slot', id: 'upd-slot' });
-  api('/api/update/check').then((u) => {
-    if (u && u.available && typeof extLink === 'function') put(upd, extLink(u.url, `${T('upd.available', { v: u.latest })} · ${T('upd.get')}`, 'upd-badge'));
-  }).catch(() => {});
-  refresh();
-  return h('div', { class: 'panel glass', id: 'data-panel' }, h('h3', { text: T('bk.title') }),
-    h('p', { class: 'muted', text: T('bk.desc') }),
-    h('div', { class: 'inline' }, exp, restore, file),
-    h('label', { class: 'inline' }, keys, h('span', { text: T('bk.include_keys') })),
-    h('h4', { text: T('st.title') }), rows,
-    h('div', { class: 'inline' }, clear, logs),
-    h('small', { class: 'muted', text: T('st.note') }),
-    upd, h('small', { class: 'muted', text: `v${version}` }));
-}

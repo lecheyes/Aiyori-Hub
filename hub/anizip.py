@@ -5,6 +5,7 @@ import re
 import time
 
 import httpx
+from .httpclient import async_client
 
 from .imghosts import safe_img
 
@@ -63,7 +64,7 @@ class AniZip:
         data: dict[int, dict] = {}
         ttl = NEG_TTL
         try:
-            async with httpx.AsyncClient(transport=self._transport, timeout=self._timeout) as c:
+            async with async_client(transport=self._transport, timeout=self._timeout) as c:
                 r = await c.get(ENDPOINT, params={"anilist_id": int(anilist_id)}, headers={"Accept": "application/json"})
             if r.status_code == 200:
                 data = parse_episodes(r.json())

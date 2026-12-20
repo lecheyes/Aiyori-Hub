@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass, field
 from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import httpx
+from ..httpclient import async_client
 
 MAX_BYTES = 8 << 20
 MAX_REDIRECTS = 3
@@ -40,6 +41,9 @@ class ProviderResult:
     group: str | None = None
     clean_title: str = ""
     is_batch: bool = False
+    audio_tags: list[str] = field(default_factory=list)
+    audio_badge: str = "JP"
+    release_id: str = ""
     extra: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
@@ -168,7 +172,7 @@ class BaseProvider(ABC):
 
     async def _get(self, transport: httpx.AsyncBaseTransport | None, url: str) -> httpx.Response:
         allow_local = bool(self.profile.get("local"))
-        async with httpx.AsyncClient(transport=transport, timeout=self.timeout, follow_redirects=False,
+        async with async_client(transport=transport, timeout=self.timeout, follow_redirects=False,
                                      headers=HEADERS) as client:
             for _ in range(MAX_REDIRECTS + 1):
                 if self.transport is None:   # rede real: confere também os IPs (v4 e v6) resolvidos

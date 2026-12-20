@@ -63,6 +63,11 @@
   function register(code, strings) { dicts[code] = { ...(dicts[code] || {}), ...strings }; }
 
   window.t = t;
+  /** Erros de addon chegam como `addon:<código>[:detalhe]`; qualquer outro texto passa direto. */
+  window.tErr = (msg) => {
+    const m = /^addon:([a-z_]+)(?::(.*))?$/.exec(String(msg || ''));
+    return m ? t(`addon_err.${m[1]}`, { n: m[2] || '' }) : String(msg || '');
+  };
   window.AiyoriI18n = { t, apply, set, register, valid, get lang() { return lang; }, names: NAMES, codes: () => Object.keys(NAMES),
     onChange: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
     keys: (code) => Object.keys(dicts[code] || {}) };

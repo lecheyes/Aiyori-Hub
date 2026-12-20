@@ -1,58 +1,68 @@
-# Aiyori Hub
+# Aiyori Hub (`v2.0.0`)
 
-A local hub for watching anime and **studying languages** with your own videos: organized library with AniList covers and metadata, airing calendar, built-in downloads via `aria2c`, optional LAN mobile access, and a **Study Player** with dual subtitles, contextual word explanations, TTS audio, and an SRS Notebook.
+Central local **100% standalone** para assistir animes, filmes e séries e **estudar idiomas** com seus vídeos:
+biblioteca com capas e dados do AniList/TMDB, "Continuar assistindo", descoberta, downloads e um **Player de Estudo**
+com legenda dupla (tradução de apoio em cima, original clicável embaixo), motor próprio de IA e síntese de voz neural.
 
-Everything runs locally on your PC (`http://127.0.0.1:18770`). No mandatory account and no paid APIs.
+Tudo roda no seu PC (`http://127.0.0.1:18770`). Sem conta, sem API paga.
 
-## Installation (Windows)
+## Começar (Windows)
+1. Tenha o Python 3.12 instalado.
+2. Execute `1_Instalar.bat`: cria o `venv`, instala as dependências e baixa o **aria2c** para `bin\` (motor de download).
+   Use `1_Instalar.bat /sem-aria2` para pular; sem internet, o instalador só avisa e o Hub funciona assim mesmo.
+3. Execute `2_Iniciar_Hub.bat`: o Hub sobe silenciosamente na **Bandeja do Windows** (sem janela CMD) e abre o navegador em modo app (use `/navegador` para abrir numa aba comum).
+   Use `2_Iniciar_Hub_Debug.bat` se quiser console visível para diagnóstico, ou `venv\Scripts\python.exe tools\criar_atalho.py --desktop` para criar atalho nativo `.lnk`.
+   Na primeira vez, `data\downloads` vira a pasta da biblioteca e um onboarding guiado de 5 passos ajuda na configuração.
+4. (Opcional) Adicione uma chave **gratuita** de IA (**Gemini**, **Groq**, **OpenRouter `:free`** ou **xAI**) em
+   **Configurações → Motor de IA** para traduções sob demanda e explicações no contexto.
+5. (Opcional) Em **Configurações → Biblioteca & Rede**, adicione pastas de vídeos existentes ou configure provedores/addons.
 
-### Option 1: Installer (`v1.0.0`)
-1. Download `AiyoriHub-Setup-1.0.0.exe` from the **Releases** page.
-2. Run the installer (per-user install in `%LOCALAPPDATA%\AiyoriHub`, no administrator privileges required).
-3. Launch **Aiyori Hub** from the Start Menu or Desktop shortcut; the local server starts and opens in your browser automatically.
+## Principais Recursos (`v2.0.0`)
+- **App Desktop Nativo (Tauri v2):** instalador Windows (NSIS), sidecar Python empacotado (`--onedir`), bandeja nativa e atualizações assinadas via GitHub Releases.
+- **Controle Remoto Mobile (`#/remote`) & Integração Web:** streaming WebRTC até `1080p`, Catálogo Crunchyroll (*Continuar*, *Minha Lista*, *Busca*, *Temporadas/Episódios*), Drawer de Controle da Extensão (`ext_state` sanitizado), Modo Estudo com Spoiler estritamente na pausa (`0px` layout shift) e **Sync SRS bidirecional** (`POST /api/srs/sync`).
+- **IA Local (Ollama / OpenAI-compatible):** suporte a modelos locais além dos planos gratuitos em nuvem.
+- **Biblioteca & Descoberta (Animes):** varredura recursiva, reconhecimento de releases (`[Grupo] Título - 02 (1080p).mkv`, `S01E02`…), match automático/manual no AniList, calendário semanal/mensal, listas públicas, favoritos e "Continuar assistindo".
+- **Modo Cinema (Filmes & Séries):** alternador Animes ↔ Cinema no sidebar, metadados via **TMDB**, suporte a **addons Stremio** (escopos isolados `cinema`/`anime`), streaming via TorrServer local ou aria2 embutido e tema/configurações independentes.
+- **Player de Estudo & Reprodução:** legendas duplas unificadas em `CC`, busca de legendas prontas (OpenSubtitles, SubDL, Jimaku), upload `.srt/.ass`, glossário por obra (com CSV), Modo Spoiler, HUD customizada, perfil visual CSS/SVG, capítulos OP/ED, **transcode/remux com GPU→CPU**, **HLS progressivo sob demanda** e suporte a **player externo** (mpv, VLC, MPC-HC).
+- **Motor Próprio de IA & Fila Única:** tradução por lotes priorizada pela posição atual do player, tradução parcial progressiva, fallback automático entre modelos e explicação de palavras/expressões no contexto (sem dependência do Aiyori Desktop).
+- **Caderno & Mini-Anki (SRS):** revisão espaçada SM-2 lite (`again`/`good`/`easy`), meta diária e exportação em `anki_tsv` e `markdown`.
+- **TTS Neural:** pronúncia via `edge-tts` e `kokoro-onnx` (instalável sob demanda, cache LRU em disco) com fallback para `window.speechSynthesis`.
+- **Provedores, Downloads & Auto-Next:** drivers genéricos (`json_feed`, `rss_xml`, `torznab`), botão one-click **Assistir**, preferência de áudio + modal **Escolher versão** com selos (`JP`, `Dual`, `EN Dub`, `PT-BR`), download automático do próximo episódio (`N+1`) com limite dinâmico de banda e escolha de arquivos em packs.
+- **Modo Celular (LAN) & PWA Offline:** acesso opt-in na rede local (`lan_enabled: false` por padrão) com pareamento por QR Code / PIN de 6 dígitos (`/pair` sem JS), suporte opcional a HTTPS (`lan_https_url`), exportação MP4/MKV com legendas duplas, seletor de áudio, download em lote (**Baixar vários**) e **PWA offline** (OPFS/Cache API + sincronização ao reconectar).
+- **4 Idiomas de Interface (i18n):** `pt-BR` (padrão), `en`, `es` e `ja` com paridade exata de chaves e placeholders.
+- **Extras & Manutenção:** backup/restauração `.zip`, limpeza de episódios assistidos, stats de disco, verificação de atualizações e Discord Rich Presence opt-in.
 
-### Option 2: Run from source
-1. Make sure **Python 3.12** is installed.
-2. Run `1_Instalar.bat` to create the `venv`, install dependencies, and download `aria2c` into `bin\`.
-   - Pass `1_Instalar.bat /sem-aria2` to skip downloading `aria2c`.
-3. Run `2_Iniciar_Hub.bat` to start the server and open the Hub in your browser.
-
-## Key Features
-
-- **Local Library & AniList**: recursive folder scanning with automatic episode recognition (`[Group] Title - 02 (1080p).mkv`, `Title S01E02`, etc.), AniList matching, manual match correction, **Continue Watching**, **Discover**, and public **My Lists**.
-- **Airing Calendar**: weekly and monthly airing schedule highlighting titles in your library.
-- **Study Player**:
-  - Embedded subtitles (ASS/SRT/WebVTT) and external subtitle files (`.srt`/`.ass`), audio track switching, and automatic MKV/HEVC transcoding via FFmpeg.
-  - **Dual subtitles** (support translation + clickable original track), **Student Mode**, **Spoiler Mode** (blurred helper subtitle), customizable subtitle spacing/styling, and OP/ED chapter skipping.
-  - **Built-in translation & explanation engine**: click any word in the subtitle to inspect its contextual meaning, listen to pronunciation (**Edge TTS** or offline **Kokoro ONNX**), and save entries to the **Study Notebook** with spaced repetition (SRS) and per-series glossary. Works with your own free API key (e.g., Google AI Studio / Groq) configured in **Settings**.
-- **Providers & Downloads**:
-  - Generic drivers for **RSS**, **JSON**, and **Torznab** feeds (including local presets for Prowlarr and Jackett in `hub/providers/catalog.json`; active profiles are stored in `data/providers/*.json`).
-  - Filter by episode, quality, and packs with per-file selection, managed by `aria2c` with optional automatic subtitle pre-translation on completion.
-- **Mobile Mode (LAN)**: opt-in local network access with PIN pairing (`/pair`) and responsive mobile layout.
-- **Multilingual UI & Maintenance**: interface available in `pt-BR`, `en`, `es`, and `ja`, ZIP backup/restore, and video cache management.
-
-## Player Shortcuts
-
-| Shortcut | Action |
+| Atalho | Ação |
 |---|---|
-| `Space` | Play / Pause |
-| `Alt+←` / `Alt+→` | Previous / Next line |
-| `Alt+R` | Repeat current line |
-| `Alt+S` | Save phrase to Notebook |
-| `Alt+D` / `Alt+I` | Student Mode / Invert highlight |
-| `Alt+F` | Fullscreen |
-| `Esc` | Close |
+| `Espaço` | play/pausa |
+| `Alt+←` / `Alt+→` | fala anterior / próxima |
+| `Alt+R` | repetir a fala |
+| `Alt+S` | salvar a frase no Caderno |
+| `Alt+D` / `Alt+I` | Modo Estudante / inverter destaque |
+| `Alt+L` | abrir menu de Legendas (`CC`) |
+| `Alt+F` | tela cheia |
+| `M` / `N` / `Shift+N` / `B` | mudo / próximo / próximo não assistido / fila |
+| `Esc` | fechar painel ou sair do player |
 
-## Tests
+## Provedores e Downloads
+Os drivers de protocolo são genéricos; `hub/providers/catalog.json` é 100% neutro e contém apenas templates
+(`json_feed`, `rss_xml`, `torznab`, Prowlarr/Jackett em `127.0.0.1`). Ao ativar ou importar, os perfis ficam em
+`data/providers/*.json` (fora do Git).
 
-The test suite runs 100% offline (AniList, LLMs, feeds, and `aria2c` are mocked locally; test media is generated via FFmpeg):
+| Driver | Campos do perfil |
+|---|---|
+| `json_feed` | `url` com `{query}` (e `{episode}` opcional); `items_path` até a lista; `fields` mapeia `title`, `size`, `seeders`, `leechers`, `magnet`, `link`, `info_hash`, `date`, `page`, `files` |
+| `rss_xml` | `url` do feed RSS de busca (com `{query}`; sem ele vai em `?q=`; `filter_local: true` para filtro local); lê `<item>`, `<enclosure>`, `<link>` e tags de seeders/tamanho/hash |
+| `torznab` | `url` do endpoint (Prowlarr/Jackett), `apikey` (nunca exposta ao navegador), `categories` (ex.: `5070`) |
 
+Campos comuns: `id`, `name`, `driver`, `enabled`, `local`, `site_url`. Endereços da rede local só são aceitos com `"local": true`.
+
+## Testes e Validação
 ```powershell
-venv\Scripts\python.exe tests\test_hub.py
+Get-ChildItem web -Recurse -Filter *.js | ForEach-Object { node --check $_.FullName }
+node --test tests\test_web_sanity.mjs
+venv\Scripts\python.exe -W default tests\test_hub.py
+venv\Scripts\python.exe -W default -m pytest tests\test_remote.py tests\test_offline.py tests\test_audio.py tests\test_tray.py -q
+cargo test --manifest-path src-tauri\Cargo.toml
 ```
-
-## License
-
-This project is licensed under the [MIT License](LICENSE).
-
-For third-party notices and licenses of bundled components (FFmpeg, aria2, Kokoro ONNX, ONNX Runtime, edge-tts, espeak-ng, phonemizer, etc.), see [licenses/THIRD_PARTY_LICENSES.txt](licenses/THIRD_PARTY_LICENSES.txt).
+Suítes 100% offline: AniList, TMDB, addons, LLM, feeds e aria2c são simulados; os vídeos de teste são gerados pelo `ffmpeg`.

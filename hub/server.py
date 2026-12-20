@@ -6,8 +6,10 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager
@@ -16,19 +18,39 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import httpx
+import contextlib
+
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import __version__, downloaders, providers
+from . import __version__, downloaders, httpclient, providers
+from .auto_next import AutoNextManager
+from .prewarm import Prewarm
+from . import anime_ids as idsmod
+from . import anime_routes
+from . import audio_rank
+from . import cinema_routes
+from . import cinema_settings
+from . import maintenance_routes
+from . import offline_routes
+from . import player_routes
+from . import remote_routes
+from . import study_routes
+from . import stream_tags
+from .cinema_stream import CinemaStreams, UrlSrc
+from .stremio import StremioClient, magnet_for
 from . import config as cfgmod
+from . import discord_rpc as discordmod
 from . import external_player as extmod
 from . import hls as hlsmod
+from . import offline as offmod
 from . import maintenance
 from . import media as mediamod
 from . import network as netmod
 from . import paths as pathmod
+from . import platform_os
 from . import scanner
 from . import subtitles as submod
 from . import tts as ttsmod
@@ -49,19 +71,42 @@ from .downloaders.aria2 import INSTALL_HINT, Aria2Error, Aria2Process, Aria2RPC,
 from .downloaders.pipeline import DownloadManager
 from .downloaders.torrent import MAX_PATH, resolve_source
 from .providers import ProviderError
+from .providers import matcher as provmatcher
+from .providers import media_matcher
 from .providers import search as provsearch
 from .providers.base import check_url
 from .providers.drivers import APIKEY_MARK, DRIVERS, TEMPLATES
 from .providers.registry import ProviderRegistry
 from .providers.registry import public as provider_public
-from .standalone_engine import LANG_NAMES, PROVIDERS, EngineError, StandaloneEngine, default_model, valid_model
+from .standalone_engine import (
+    BATCH,
+    DEFAULT_LOCAL_AI_URL,
+    LANG_NAMES,
+    PROVIDERS,
+    EngineError,
+    StandaloneEngine,
+    default_model,
+    list_local_models,
+    normalize_local_url,
+    valid_model,
+)
+from .translate_queue import TranslationQueue
+from .tmdb import TMDBClient, TMDBError
 
 WEB_DIR = pathmod.web_dir()
 MAX_MATCH_GROUPS = 60
 SIDE_SUB_EXT = (".ass", ".ssa", ".srt", ".vtt")
+MAX_AT = 86400.0
+WINDOW_WAIT = 25.0
+
+
+def focus_index(cues: list[dict], at: float) -> int:
+    """Primeira fala que ainda não terminou em `at`; a última se o ponto passou do fim."""
+    return next((i for i, c in enumerate(cues) if c["end"] >= at), max(0, len(cues) - 1))
+
 
 CSP = (f"default-src 'self'; script-src 'self'; style-src 'self'; {csp_img_src()}; "
-       "media-src 'self' blob:; connect-src 'self'; font-src 'self'; object-src 'none'; "
+       "media-src 'self' blob: mediastream:; connect-src 'self' ws: wss:; font-src 'self'; object-src 'none'; "
        "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 
 LANG3 = {"eng": "en", "en": "en", "jpn": "ja", "ja": "ja", "spa": "es", "es": "es", "por": "pt-BR", "pob": "pt-BR",
@@ -113,78 +158,13 @@ SUB_ROLES = ("aux", "original")
 AUX_SOURCE = {"embedded": "embedded", "sidecar": "embedded", "external": "external", "upload": "upload"}
 
 
-def anki_field(text) -> str:
-    """Campo TSV do Anki: sem tab/quebra de linha; aspas no padrão CSV."""
-    s = re.sub(r"\s*[\r\n]+\s*", " / ", str(text or "")).replace("\t", " ").strip()
-    return f'"{s.replace(chr(34), chr(34) * 2)}"' if '"' in s else s
-
-
-def notebook_markdown(items: list[dict]) -> str:
-    """Caderno → Markdown legível (um bloco por item)."""
-    def one(s) -> str:
-        return re.sub(r"\s*[\r\n]+\s*", " ", str(s or "")).strip()
-    out = ["# Caderno — Aiyori Hub", ""]
-    for it in items:
-        term = one(it.get("termo") or it.get("frase"))
-        if not term:
-            continue
-        out.append(f"## {term}")
-        for label, key in (("Tradução", "traducao"), ("Pronúncia", "pronunciacao"), ("Literal", "literal"),
-                           ("Nota", "nota"), ("Exemplo", "exemplo"), ("Exemplo (tradução)", "exemplo_traducao"),
-                           ("Frase", "frase"), ("Frase (tradução)", "traducao_frase"), ("Momento", "tempo")):
-            if it.get(key) and (key != "frase" or one(it[key]) != term):
-                out.append(f"- **{label}:** {one(it[key])}")
-        out.append("")
-    return "\n".join(out)
-
-
-def glossary_csv(items: list[dict]) -> str:
-    """Glossário → CSV UTF-8 (BOM p/ o Excel): original, tradução, nota."""
-    import csv
-    import io
-    buf = io.StringIO()
-    w = csv.writer(buf, lineterminator="\r\n")
-    w.writerow(["source_term", "target_term", "note"])
-    for g in items:
-        w.writerow([g["source_term"], g["target_term"], g.get("note") or ""])
-    return "﻿" + buf.getvalue()
-
-
-def parse_glossary_csv(text: str) -> list[tuple[str, str, str]]:
-    """CSV (vírgula, ponto e vírgula ou tab) → [(origem, tradução, nota)]; ignora cabeçalho e linhas incompletas."""
-    import csv
-    import io
-    text = text.lstrip("﻿")
-    first = text.split("\n", 1)[0]
-    delim = max(",;\t", key=first.count) if any(d in first for d in ",;\t") else ","
-    rows = []
-    for r in csv.reader(io.StringIO(text), delimiter=delim):
-        r = [c.strip() for c in r]
-        if len(r) < 2 or not r[0] or not r[1]:
-            continue
-        if not rows and r[0].lower() in ("source_term", "original", "termo", "source") and r[1].lower() in (
-                "target_term", "traducao", "tradução", "target", "translation"):
-            continue
-        rows.append((r[0][:200], r[1][:200], (r[2] if len(r) > 2 else "")[:500]))
-    return rows
-
-
-def anki_tsv(items: list[dict]) -> str:
-    """Caderno → TSV UTF-8 importável no Anki (Termo, Explicação, Contexto, Tags)."""
-    lines = ["#separator:tab", "#html:false", "#columns:Termo\tExplicação\tContexto\tTags", "#tags column:4"]
-    for it in items:
-        term = it.get("termo") or it.get("frase") or ""
-        expl = " — ".join(x for x in (
-            it.get("traducao"), f"[{it['pronunciacao']}]" if it.get("pronunciacao") else "",
-            f"literal: {it['literal']}" if it.get("literal") else "", it.get("nota"),
-            f"ex.: {it['exemplo']}" + (f" = {it['exemplo_traducao']}" if it.get("exemplo_traducao") else "")
-            if it.get("exemplo") else "") if x)
-        ctx = " — ".join(x for x in (it.get("frase") if it.get("frase") != term else "",
-                                     it.get("traducao_frase"), it.get("tempo")) if x)
-        work = re.sub(r"[^\w-]+", "_", it.get("titulo") or "").strip("_")[:60]
-        tags = " ".join(x for x in ("aiyori", work, re.sub(r"[^\w-]+", "", it.get("idioma_origem") or "")) if x)
-        lines.append("\t".join(anki_field(x) for x in (term, expl, ctx, tags)))
-    return "\n".join(lines) + "\n"
+from .study_routes import (  # noqa: E402,F401 — re-exportados para compatibilidade
+    anki_field,
+    anki_tsv,
+    glossary_csv,
+    notebook_markdown,
+    parse_glossary_csv,
+)
 
 
 def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
@@ -194,8 +174,11 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                aria2_rpc: Aria2RPC | None = None,
                subtitle_transport: httpx.AsyncBaseTransport | None = None,
                anizip_transport: httpx.AsyncBaseTransport | None = None,
+               tmdb_transport: httpx.AsyncBaseTransport | None = None,
                tts_service: ttsmod.TTSService | None = None,
-               update_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+               update_transport: httpx.AsyncBaseTransport | None = None,
+               stremio_transport: httpx.AsyncBaseTransport | None = None, anime_ids_transport: httpx.AsyncBaseTransport | None = None,
+               discord_transport=None) -> FastAPI:
     db = Database(cfgmod.data_dir() / "hub.db")
     update_cache: dict = {}
     cfgmod.ensure_default_library()      # pega-e-usa: data/downloads vira a pasta padrão na 1ª execução
@@ -228,6 +211,7 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         manager.ensure_loop()
         await run_in_threadpool(jobs.enforce_limit)
         await run_in_threadpool(hls.wipe)
+        await run_in_threadpool(httpclient.warm)   # SSLContext único, criado fora do event loop
         warmup_task: asyncio.Task | None = None
         if anilist_transport is None:
             async def _warmup():
@@ -245,19 +229,30 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                 await warmup_task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
+        await streams.close()
+        await anime_ids.close()          # antes do aria2: remove os torrents de streaming
         await anilist.close()
+        await tmdb.close()
+        await app.state.auto_next.close()
         await manager.close()
+        await app.state.prewarm.cancel()
+        app.state.tq.close()
+        await offline.close()
         jobs.close()
         hls.close()
         tts.close()
         ext_player.close()
+        discord_rpc.close()
         if aria2_state["proc"]:
             await aria2_state["proc"].stop()
+        await remote_broker.close()
         db.close()
 
     app = FastAPI(title="Aiyori Hub", version=__version__, docs_url=None, redoc_url=None, lifespan=lifespan)
     anilist = AniList(db, transport=anilist_transport)
     anizip = AniZip(transport=anizip_transport)
+    tmdb = TMDBClient(db, lambda: (cfgmod.load_config().get("tmdb") or {}).get("api_key") or "",
+                      transport=tmdb_transport)
     def cache_limit() -> int:
         try:
             return int(float(cfgmod.load_config()["media_cache_max_gb"]) * 1024 ** 3)
@@ -266,23 +261,54 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
 
     jobs = mediamod.PrepareJobs(cfgmod.cache_dir() / "play",
                                 preference=lambda: cfgmod.load_config()["video_encoder"], limit_bytes=cache_limit)
+    offline = offmod.OfflineJobs(cfgmod.cache_dir() / "offline", limit_bytes=cache_limit)
     hls = hlsmod.HlsSessions(cfgmod.cache_dir() / "hls", preference=lambda: cfgmod.load_config()["video_encoder"])
     tts = tts_service or ttsmod.TTSService(cfgmod.cache_dir() / "tts", cfgmod.data_dir() / "models" / "kokoro",
                                            cfgmod.load_config)
-    ext_player = extmod.ExternalPlayerManager(db, cfgmod.cache_dir() / "ext_subs")
+    discord_rpc = discordmod.DiscordRPCManager(cfgmod.load_config, transport_factory=discord_transport)
+    ext_player = extmod.ExternalPlayerManager(db, cfgmod.cache_dir() / "ext_subs", discord_rpc=discord_rpc)
+    def release_session(sid: str) -> None:
+        """Fim de uma sessão do Cinema: nenhum FFmpeg fica para trás."""
+        hls.stop_file(sid)
+        for key in [k for k in list(jobs.jobs) if k.startswith(f"{sid}-")]:
+            jobs._cancel_key(key)
+
+    stremio = StremioClient(db, transport=stremio_transport)
+    anime_ids = idsmod.AnimeIds(db, transport=anime_ids_transport)
+    play_tokens: OrderedDict[str, dict] = OrderedDict()
+    streams = CinemaStreams(cfgmod.cache_dir() / "cinema", aria2,
+                            lambda: cfgmod.load_config()["cinema"].get("torrserver_url") or "",
+                            transport=stremio_transport, on_stop=release_session)
+    app.state.streams = streams
     probes: dict[str, tuple[float, mediamod.Probe]] = {}
     scan_lock = asyncio.Lock()
     app.state.db = db
     app.state.jobs = jobs
     app.state.hls = hls
+    app.state.offline = offline
     app.state.tts = tts
     app.state.ext_player = ext_player
+    app.state.discord_rpc = discord_rpc
 
     pairing = netmod.Pairing(cfgmod.data_dir() / "lan_pairing.json")
     app.state.pairing = pairing
     app.state.bind_host = "127.0.0.1"          # main() troca para 0.0.0.0 com lan_enabled
     base_hosts = {h.lower() for h in (allowed_hosts or ["127.0.0.1", "localhost", "testserver"])} | {"::1"}
     lan_host_cache: dict = {"at": 0.0, "ips": set()}
+
+    def https_host(cfg: dict) -> str:
+        """Host do endereço HTTPS opcional (ex.: Tailscale Serve), em minúsculas; vazio se não houver."""
+        url = str(cfg.get("lan_https_url") or "")
+        m = re.fullmatch(r"https://([a-z0-9.-]+)(?::\d{1,5})?/?", url.lower())
+        return m.group(1) if m else ""
+
+    def proxied(request: Request, cfg: dict) -> bool:
+        """Loopback que na verdade veio de um proxy HTTPS (Tailscale Serve etc.): tratado como celular."""
+        hdr = request.headers
+        if hdr.get("x-forwarded-for") or any(k.lower().startswith("tailscale-") for k in hdr.keys()):
+            return True
+        host = (hdr.get("host") or "").split(":", 1)[0].lower()
+        return bool(host) and host == https_host(cfg)
 
     def _allowed_host(raw_host: str) -> bool:
         h = (raw_host or "").strip().lower()
@@ -295,7 +321,10 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
             hostname = h.split(":", 1)[0]
         if hostname in base_hosts:
             return True
-        if not cfgmod.load_config().get("lan_enabled"):
+        cfg_now = cfgmod.load_config()
+        if hostname and hostname == https_host(cfg_now):
+            return True
+        if not cfg_now.get("lan_enabled"):
             return False
         now = time.monotonic()
         if now - lan_host_cache["at"] > 5.0:
@@ -306,16 +335,22 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
 
     LAN_OPEN = ("/pair", "/styles.css", "/fonts/", "/logo.png", "/favicon.ico", "/manifest.json", "/icon-192.png", "/icon-512.png")
     LAN_LOCAL_ONLY = ("/api/network/qr", "/api/network/rotate-token", "/api/system/", "/api/tts/kokoro/install", "/api/player/external/",
-                      "/api/backup/", "/api/storage/")
+                      "/api/backup/", "/api/storage/", "/api/cinema/addons", "/api/anime/addons",
+                      "/api/cinema/cache", "/api/cinema/engine", "/api/cinema/library", "/api/ai/local/", "/api/srs/sync")
 
     @app.middleware("http")
     async def lan_guard(request: Request, call_next):
         """Loopback livre; LAN só com lan_enabled + cookie de pareamento; admin só no computador."""
         client = request.client.host if request.client else ""
-        if netmod.is_local_client(client):
+        cfg = cfgmod.load_config()
+        via_proxy = netmod.is_local_client(client) and proxied(request, cfg)
+        if netmod.is_local_client(client) and not via_proxy:
             return await call_next(request)
+        if via_proxy:   # o resto do app (is_local, PIN, require_loopback) passa a ver um cliente remoto
+            fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+            request.scope["client"] = (fwd if fwd and not netmod.is_local_client(fwd) else "proxy", 0)
         path = request.url.path
-        if not cfgmod.load_config().get("lan_enabled"):
+        if not (cfg.get("lan_enabled") or (via_proxy and https_host(cfg))):
             return JSONResponse({"detail": "Acesso pela rede desativado (Configurações → Acesso no Celular)."},
                                 status_code=403)
         if path == "/pair" or path.startswith(LAN_OPEN[1:]):
@@ -349,11 +384,31 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
             return PlainTextResponse("Invalid host header", status_code=400)
         return await call_next(request)
 
+    remote_broker = remote_routes.register(
+        app,
+        pairing=pairing,
+        allowed_host=_allowed_host,
+        is_proxied=proxied,
+        https_host=https_host,
+        load_config=cfgmod.load_config,
+    )
+    app.state.remote_broker = remote_broker
+
     llm_memo: OrderedDict = OrderedDict()
+    tq = app.state.tq = TranslationQueue(lambda key, tr: db.cues_put(key[0], key[1], key[2], tr))
 
     def own_engine(cfg: dict) -> StandaloneEngine:
         llm = cfg["llm"]
         provider = llm.get("provider") if llm.get("provider") in PROVIDERS else "gemini"
+        if provider == "local":
+            return StandaloneEngine(
+                "local",
+                str(llm.get("local_ai_api_key") or "").strip(),
+                str(llm.get("local_ai_model") or (llm.get("models") or {}).get("local") or "").strip(),
+                base_url=str(llm.get("local_ai_url") or "").strip(),
+                transport=llm_transport,
+                memo=llm_memo,
+            )
         return StandaloneEngine(provider, (llm.get("keys") or {}).get(provider) or "",
                                 (llm.get("models") or {}).get(provider) or "",
                                 transport=llm_transport, memo=llm_memo)
@@ -368,6 +423,9 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
     def get_file(fid: str) -> tuple[dict, Path]:
         if not re.fullmatch(r"[0-9a-f]{20}", fid or ""):
             raise HTTPException(404, "arquivo desconhecido")
+        s = streams.get(fid)
+        if s:   # sessão de streaming do Cinema: se comporta como um arquivo
+            return cinema_routes.session_row(s), cinema_routes.session_path(s)
         f = db.file_get(fid)
         if not f:
             raise HTTPException(404, "arquivo desconhecido")
@@ -377,6 +435,11 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         return f, p
 
     async def get_probe(fid: str, p: Path) -> mediamod.Probe:
+        s = streams.get(fid)
+        if s:
+            if not s.probe:
+                raise HTTPException(409, s.error or "vídeo ainda em preparo")
+            return s.probe
         mtime = p.stat().st_mtime
         hit = probes.get(fid)
         if hit and hit[0] == mtime:
@@ -401,13 +464,63 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                 "locked": bool(f["locked"]), "score": f["score"],
                 "position": prog.get("position") or 0, "duration": prog.get("duration") or 0}
 
+    subs_tried: set[str] = set()   # arquivo local do Cinema: busca legenda nos addons uma vez por execução
+    subs_lock = threading.Lock()
+    subs_busy: dict[str, int] = {}
+
+    def cinema_origin(fid: str) -> dict | None:
+        """De que filme/episódio é este arquivo (sessão de streaming ou arquivo vinculado). Anime → None."""
+        s = streams.get(fid)
+        if s and s.info.get("anime"):
+            return None
+        if s:
+            key, season, episode = s.info["key"], s.info["season"], s.info["episode"]
+            mtype, base = s.info["mtype"], s.info["vid"].split(":")[0]
+            fallback = re.sub(r" S\d+E\d+$", "", s.info["title"])
+        else:
+            link = db.tmdb_link_get(fid)
+            if not link:
+                return None
+            key, season, episode = link["tmdb_key"], link["season"], link["episode"]
+            mtype, base, fallback = ("series" if key.startswith("tv:") else "movie"), "", ""
+        meta = db.tmdb_media_get(key) or {}
+        if not base:
+            base = str(meta.get("imdb_id") or key.split(":", 1)[-1])
+            if not re.fullmatch(r"tt\d+", base):
+                return None
+        if mtype != "series":
+            season = episode = None
+        elif season is None or episode is None:
+            return None
+        return {"vid": base if season is None else f"{base}:{season}:{episode}", "type": mtype,
+                "imdb_id": base if base.startswith("tt") else "", "season": season, "episode": episode,
+                "title": meta.get("title") or fallback or base, "year": meta.get("year"),
+                "poster": meta.get("poster") or ""}
+
     # ---- status / config ------------------------------------------------------
     @app.get("/api/status")
-    async def status():
+    async def status(probe: int = 0):
         cfg = cfgmod.load_config()
         own = own_engine(cfg)
         engine = {"active": "standalone", "ready": own.ready, "label": own.label}
+        ffmpeg_ok = False
+        try:
+            ffmpeg_ok = bool(mediamod.ffmpeg_exe())
+        except Exception:  # noqa: BLE001
+            ffmpeg_ok = False
+        enc = ""
+        if ffmpeg_ok:
+            if probe:
+                enc = await run_in_threadpool(mediamod.detect_encoder, cfg.get("video_encoder") or "auto")
+            elif mediamod._hw_cache:
+                enc = mediamod._hw_cache[0] if (cfg.get("video_encoder") or "auto") != "cpu" else mediamod.CPU_ENCODER
+        media_info = {
+            "ffmpeg": ffmpeg_ok,
+            "encoder": enc,
+            "encoder_label": mediamod.ENCODER_LABELS.get(enc, enc) if enc else "",
+        }
         return {"app": "Aiyori Hub", "version": __version__, "engine": engine,
+                "media": media_info,
                 "providers": [provider_public(p) for p in registry.profiles()],
                 "downloaders": downloader_list()}
 
@@ -419,16 +532,92 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         llm = cfg["llm"]
         own = own_engine(cfg)
         keys, models = llm.get("keys") or {}, llm.get("models") or {}
+        local_url = str(llm.get("local_ai_url") or DEFAULT_LOCAL_AI_URL).strip()
+        local_model = str(llm.get("local_ai_model") or models.get("local") or "").strip()
+        local_has_key = bool(str(llm.get("local_ai_api_key") or "").strip())
         # lista branca: nenhuma chave de API sai do servidor, só o indicador de que existe
-        out["llm"] = {"provider": own.provider, "model": own.model, "has_api_key": own.ready,
-                      "providers": [{"id": pid, "label": p["label"], "default_model": default_model(pid),
-                                     "model": models.get(pid) or "", "has_api_key": bool(keys.get(pid))}
-                                    for pid, p in PROVIDERS.items()]}
+        out["llm"] = {
+            "provider": own.provider,
+            "model": own.model,
+            "has_api_key": own.ready,
+            "ready": own.ready,
+            "local_ai_url": local_url,
+            "local_ai_model": local_model,
+            "has_local_api_key": local_has_key,
+            "providers": [
+                {
+                    "id": pid,
+                    "label": p["label"],
+                    "default_model": default_model(pid),
+                    "model": local_model if pid == "local" else (models.get(pid) or ""),
+                    "has_api_key": local_has_key if pid == "local" else bool(keys.get(pid)),
+                    "requires_api_key": pid != "local",
+                    **({"base_url": local_url} if pid == "local" else {}),
+                }
+                for pid, p in PROVIDERS.items()
+            ],
+        }
         subs = cfg.get("subtitles") or {}
         out["subtitles"] = {"prefer_embedded": bool(subs.get("prefer_embedded", True)),
                             "providers": [{"id": pid, "label": sp["label"], "has_key": bool(subs.get(sp["key"]))}
                                           for pid, sp in submod.PROVIDERS.items()]}
+        tmdb_cfg = cfg.get("tmdb") or {}
+        out["tmdb"] = {"has_api_key": bool((tmdb_cfg.get("api_key") or "").strip())}
+        out["cinema"] = {**cfg["cinema"]}
+        rpc_cfg = cfg.get("discord_rpc") or {}
+        cid = discordmod.effective_client_id(cfg)
+        out["discord_rpc"] = {
+            "enabled": bool(rpc_cfg.get("enabled", False)),
+            "client_id": str(rpc_cfg.get("client_id") or "").strip(),
+            "has_client_id": discordmod.valid_client_id(cid),
+            "show_poster": bool(rpc_cfg.get("show_poster", True)),
+            "show_timestamps": bool(rpc_cfg.get("show_timestamps", True)),
+            "show_cinema": bool(rpc_cfg.get("show_cinema", True)),
+            "hide_when_paused": bool(rpc_cfg.get("hide_when_paused", False)),
+        }
         return out
+
+    def discord_rpc_patch(patch: dict) -> None:
+        if "discord_rpc" not in patch:
+            return
+        raw = patch["discord_rpc"]
+        if not isinstance(raw, dict):
+            raise HTTPException(400, "configuração do Discord Rich Presence inválida")
+        cur = cfgmod.load_config().get("discord_rpc") or {}
+        out: dict = {}
+        for flag in ("enabled", "show_poster", "show_timestamps", "show_cinema", "hide_when_paused"):
+            if flag in raw:
+                out[flag] = bool(raw[flag])
+            elif flag in cur:
+                out[flag] = bool(cur[flag])
+        if "client_id" in raw:
+            cid = str(raw.get("client_id") or "").strip()
+            if cid and not discordmod.valid_client_id(cid):
+                raise HTTPException(400, "Discord Client ID inválido (use apenas os 17–22 dígitos do Application ID).")
+            out["client_id"] = cid
+        elif "client_id" in cur:
+            out["client_id"] = str(cur.get("client_id") or "").strip()
+        patch["discord_rpc"] = out
+
+    def cinema_patch(patch: dict) -> None:
+        if "cinema" in patch:
+            patch["cinema"] = cinema_settings.patch(patch["cinema"])
+
+    def tmdb_patch(patch: dict) -> None:
+        if "tmdb" not in patch:
+            return
+        raw = patch["tmdb"]
+        if not isinstance(raw, dict):
+            raise HTTPException(400, "configuração do TMDB inválida")
+        out: dict = {}
+        if raw.get("clear_api_key"):
+            out["api_key"] = ""
+        key = str(raw.get("api_key") or "").strip()
+        if key and "•" not in key:
+            if not re.fullmatch(r"[!-~]{8,600}", key):
+                raise HTTPException(400, "chave do TMDB com formato inválido")
+            out["api_key"] = key
+        patch["tmdb"] = out
 
     def subs_patch(patch: dict) -> None:
         """Chaves de legenda: vazio ou máscara mantém a salva; `clear_keys` apaga todas."""
@@ -452,28 +641,69 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         patch["subtitles"] = out
 
     def llm_patch(patch: dict) -> None:
-        """Converte {provider, api_key, model, clear_api_key} no formato salvo (por provedor)."""
-        if "llm" not in patch:
+        """Converte {provider, api_key, model, clear_api_key, local_ai_*} no formato salvo (por provedor)."""
+        top_local = {k: patch.pop(k) for k in ("local_ai_url", "local_ai_model", "local_ai_api_key") if k in patch}
+        if "llm" not in patch and not top_local:
             return
-        raw = patch["llm"]
+        raw = patch.get("llm")
+        if raw is None:
+            raw = {}
         if not isinstance(raw, dict):
             raise HTTPException(400, "configuração do provedor inválida")
+        raw = {**top_local, **raw}
         provider = raw.get("provider") or own_engine(cfgmod.load_config()).provider
         if provider not in PROVIDERS:
             raise HTTPException(400, "provedor desconhecido")
         out: dict = {"provider": provider}
-        if raw.get("clear_api_key"):
-            out["keys"] = {provider: ""}
-        key = str(raw.get("api_key") or "").strip()
-        if key and "•" not in key:
-            if not re.fullmatch(r"[!-~]{8,400}", key):
-                raise HTTPException(400, "chave de API com formato inválido")
-            out["keys"] = {provider: key}
-        if "model" in raw:
-            model = str(raw.get("model") or "").strip()
-            if not valid_model(provider, model):
-                raise HTTPException(400, "modelo inválido (no OpenRouter, apenas modelos terminados em :free)")
-            out["models"] = {provider: model}
+        if "local_ai_url" in raw or (provider == "local" and "base_url" in raw):
+            raw_url = str(raw.get("local_ai_url") if "local_ai_url" in raw else (raw.get("base_url") or "")).strip()
+            if raw_url:
+                norm_url = normalize_local_url(raw_url)
+                if not norm_url:
+                    raise HTTPException(400, "URL da IA local inválida (use http:// ou https://)")
+                out["local_ai_url"] = norm_url
+            else:
+                out["local_ai_url"] = ""
+        if "local_ai_model" in raw:
+            lmodel = str(raw.get("local_ai_model") or "").strip()
+            if not valid_model("local", lmodel):
+                raise HTTPException(400, "modelo local inválido")
+            out["local_ai_model"] = lmodel
+            out.setdefault("models", {})["local"] = lmodel
+        if "local_ai_api_key" in raw:
+            lkey = str(raw.get("local_ai_api_key") or "").strip()
+            if lkey and "•" not in lkey:
+                if not re.fullmatch(r"[!-~]{1,400}", lkey):
+                    raise HTTPException(400, "chave de API local com formato inválido")
+                out["local_ai_api_key"] = lkey
+        if provider == "local":
+            if raw.get("clear_api_key"):
+                out["local_ai_api_key"] = ""
+            if "api_key" in raw:
+                key = str(raw.get("api_key") or "").strip()
+                if key and "•" not in key:
+                    if not re.fullmatch(r"[!-~]{1,400}", key):
+                        raise HTTPException(400, "chave de API local com formato inválido")
+                    out["local_ai_api_key"] = key
+            if "model" in raw:
+                model = str(raw.get("model") or "").strip()
+                if not valid_model("local", model):
+                    raise HTTPException(400, "modelo local inválido")
+                out["local_ai_model"] = model
+                out.setdefault("models", {})["local"] = model
+        else:
+            if raw.get("clear_api_key"):
+                out["keys"] = {provider: ""}
+            key = str(raw.get("api_key") or "").strip()
+            if key and "•" not in key:
+                if not re.fullmatch(r"[!-~]{8,400}", key):
+                    raise HTTPException(400, "chave de API com formato inválido")
+                out["keys"] = {provider: key}
+            if "model" in raw:
+                model = str(raw.get("model") or "").strip()
+                if not valid_model(provider, model):
+                    raise HTTPException(400, "modelo inválido (no OpenRouter, apenas modelos terminados em :free)")
+                out["models"] = {provider: model}
         patch["llm"] = out
 
     @app.get("/api/config")
@@ -481,34 +711,81 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         local = netmod.is_local_client(request.client.host if request.client else "")
         return {**public_cfg(cfgmod.load_config()), "is_local": local}
 
+    STREAM_BANDWIDTH_LIMITS = ("1500K", "3000K", "5000K", "0")
+
     @app.post("/api/config")
     async def set_config(patch: dict = Body(...)):
         for k in ("port", "host", *cfgmod.LEGACY_KEYS):   # chaves da ponte removida: ignoradas
             patch.pop(k, None)
         if "lan_enabled" in patch:
             patch["lan_enabled"] = bool(patch["lan_enabled"])
+        if "lan_https_url" in patch:
+            url = str(patch["lan_https_url"] or "").strip().rstrip("/")
+            if url and not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d{1,5})?", url):
+                raise HTTPException(400, "Use um endereço https:// só com o host (ex.: https://pc.tailnet.ts.net).")
+            patch["lan_https_url"] = url
+        if "audio_preference" in patch:
+            apref = str(patch.get("audio_preference") or "").strip().lower().replace("_", "-")
+            if apref not in audio_rank.AUDIO_PREFERENCES:
+                raise HTTPException(400, "preferência de áudio inválida")
+            patch["audio_preference"] = apref
         if "downloads" in patch:
             dl = patch["downloads"]
             if not isinstance(dl, dict):
                 raise HTTPException(400, "configuração de downloads inválida")
-            folder = str(dl.get("dir") or "").strip()
+            if "audio_preference" in dl and "audio_preference" not in patch:
+                apref = str(dl.get("audio_preference") or "").strip().lower().replace("_", "-")
+                if apref not in audio_rank.AUDIO_PREFERENCES:
+                    raise HTTPException(400, "preferência de áudio inválida")
+                patch["audio_preference"] = apref
+            cur_dl = cfgmod.load_config().get("downloads") or {}
+            folder = str(dl["dir"] if "dir" in dl else (cur_dl.get("dir") or "")).strip()
             if folder and not Path(folder).is_absolute():
                 raise HTTPException(400, "A pasta de downloads precisa ser um caminho completo (ex.: D:\\Animes).")
-            patch["downloads"] = {"dir": folder, "pretranslate": bool(dl.get("pretranslate", True))}
+            limit = str(dl.get("auto_next_stream_limit", cur_dl.get("auto_next_stream_limit", "1500K")))
+            if limit not in STREAM_BANDWIDTH_LIMITS:
+                raise HTTPException(400, "limite de banda inválido")
+            pref_res = dl.get("preferred_resolution", cur_dl.get("preferred_resolution", "1080p"))
+            if pref_res not in ("2160p", "1080p", "720p", "480p"):
+                raise HTTPException(400, "resolução preferida inválida")
+            raw_groups = dl.get("preferred_groups", cur_dl.get("preferred_groups", []))
+            if not isinstance(raw_groups, list) or len(raw_groups) > 10:
+                raise HTTPException(400, "grupos preferidos inválidos (máximo 10)")
+            groups, seen = [], set()
+            for g in raw_groups:
+                if not isinstance(g, str) or len(g.strip()) > 40:
+                    raise HTTPException(400, "grupo preferido inválido")
+                s = g.strip()
+                if s and s.casefold() not in seen:
+                    seen.add(s.casefold())
+                    groups.append(s)
+            patch["downloads"] = {
+                "dir": folder,
+                "preferred_resolution": pref_res,
+                "preferred_groups": groups,
+                "pretranslate": bool(dl.get("pretranslate", cur_dl.get("pretranslate", True))),
+                "auto_next_enabled": bool(dl.get("auto_next_enabled", cur_dl.get("auto_next_enabled", False))),
+                "auto_next_stream_limit": limit,
+            }
         video_patch(patch)
         subs_patch(patch)
+        tmdb_patch(patch)
+        cinema_patch(patch)
         llm_patch(patch)
         player_patch(patch)
         tts_patch(patch)
         external_player_patch(patch)
+        discord_rpc_patch(patch)
         saved = cfgmod.save_config(patch)
+        if "discord_rpc" in patch:
+            discord_rpc.on_config_changed()
         if "media_cache_max_gb" in patch:
             await run_in_threadpool(jobs.enforce_limit)
         return {**public_cfg(saved), "is_local": True}         # só o próprio computador faz POST
 
     PLAYER_CHOICES = {"skip_mode": ("off", "button", "auto"), "visual_profile": ("original", "sharp", "vivid", "soft"),
                       "sub_display": ("single", "dual"), "audio_pref": ("original", "dub")}
-    PLAYER_FLAGS = ("student_mode", "invert", "auto_play", "auto_next", "sub_blur_aux", "migrated")
+    PLAYER_FLAGS = ("student_mode", "invert", "auto_play", "auto_next", "prewarm_next", "sub_blur_aux", "sub_off", "migrated")
     ACCENTS = ("sapphire", "violet", "emerald", "rose", "amber")
     THEMES = ("aiyori", "dark", "light")
     UI_LANGUAGES = ("pt-BR", "en", "es", "ja")
@@ -619,8 +896,6 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
             raise HTTPException(400, "encoder de vídeo inválido (auto ou cpu)")
         if "auto_transcode_after_download" in patch:
             patch["auto_transcode_after_download"] = bool(patch["auto_transcode_after_download"])
-        if "preprepare_next_episode" in patch:
-            patch["preprepare_next_episode"] = bool(patch["preprepare_next_episode"])
         if "media_cache_max_gb" in patch:
             gb = patch["media_cache_max_gb"]
             if isinstance(gb, bool) or not isinstance(gb, (int, float)) or not 0 <= gb <= 100_000:
@@ -719,7 +994,7 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
             raise HTTPException(503 if err else 404, err or "obra não encontrada")
         files = [file_view(f) for f in db.files_all() if f["media_id"] == media_id]
         files.sort(key=lambda f: (f["season"] or 0, f["episode"] if f["episode"] is not None else 1e9, f["name"]))
-        return {"media": m, "files": files, "offline": bool(err)}
+        return {"media": m, "files": files, "watched_episodes": db.watched_episodes(media_id), "offline": bool(err)}
 
     @app.get("/api/media/{media_id}/episodes")
     async def media_episodes(media_id: int):
@@ -735,7 +1010,9 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
             if mt and int(mt.group(1)) not in streaming:
                 streaming[int(mt.group(1))] = {"title": mt.group(2).strip(), "image": safe_img(s.get("thumbnail"))}
         local = [f["episode"] for f in db.files_all() if f["media_id"] == media_id and f["episode"] is not None]
-        total = m.get("episodes") or max([*zip_eps, *streaming, *local, 0])
+        # em exibição (episodes = null) sem AniZip: o último lançado vem de nextAiringEpisode
+        aired = int(((m.get("nextAiringEpisode") or {}).get("episode") or 1)) - 1
+        total = m.get("episodes") or max([*zip_eps, *streaming, *local, aired, 0])
         total = min(int(total or 0), 500)
         art = safe_img((m.get("bannerImage") or "")) or safe_img((m.get("coverImage") or {}).get("extraLarge")) \
             or safe_img((m.get("coverImage") or {}).get("large"))
@@ -757,14 +1034,165 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
             })
         return {"items": items, "total": total, "anizip": bool(zip_eps)}
 
+    # ---- TMDB (Filmes & Séries) -----------------------------------------------
+    def _tmdb_lang(lang: str = "") -> str:
+        conf = cfgmod.load_config()
+        return (lang or "").strip() or conf["cinema"].get("metadata_lang") or conf.get("ui_language") or "pt-BR"
+
+    def _tmdb_files_for(tmdb_key: str) -> list[dict]:
+        out: list[dict] = []
+        for link in db.tmdb_links_for(tmdb_key):
+            f = db.file_get(link["file_id"])
+            if not f:
+                continue
+            fv = file_view(f)
+            fv["tmdb_key"] = tmdb_key
+            fv["season"] = link.get("season") if link.get("season") is not None else fv.get("season")
+            fv["episode"] = link.get("episode") if link.get("episode") is not None else fv.get("episode")
+            out.append(fv)
+        return out
+
+    @app.post("/api/tmdb/test")
+    async def tmdb_test(body: dict = Body(default={})):
+        raw_key = str((body or {}).get("api_key") or "").strip()
+        if raw_key and "•" not in raw_key:
+            return await tmdb.test_key(raw_key)
+        return await tmdb.test_key()
+
+    @app.get("/api/tmdb/trending")
+    async def tmdb_trending(media_type: str = "all", page: int = 1, lang: str = ""):
+        try:
+            return await tmdb.trending(media_type=media_type, page=page, lang=_tmdb_lang(lang))
+        except TMDBError as e:
+            raise HTTPException(502, str(e)) from e
+
+    @app.get("/api/tmdb/search")
+    async def tmdb_search(q: str = "", media_type: str = "multi", page: int = 1, lang: str = ""):
+        try:
+            return await tmdb.search(query=q, media_type=media_type, page=page, lang=_tmdb_lang(lang))
+        except TMDBError as e:
+            raise HTTPException(502, str(e)) from e
+
+    @app.get("/api/tmdb/library")
+    async def tmdb_library():
+        medias = {m["tmdb_key"]: m for m in db.tmdb_media_all() if m.get("tmdb_key")}
+        links = db.tmdb_links_all()
+        linked_ids = {l["file_id"] for l in links}
+        by_key: dict[str, list[dict]] = {}
+        for l in links:
+            f = db.file_get(l["file_id"])
+            if not f:
+                continue
+            fv = file_view(f)
+            fv["tmdb_key"] = l["tmdb_key"]
+            fv["season"] = l.get("season") if l.get("season") is not None else fv.get("season")
+            fv["episode"] = l.get("episode") if l.get("episode") is not None else fv.get("episode")
+            by_key.setdefault(l["tmdb_key"], []).append(fv)
+        entries = [{"media": medias[k], "files": files} for k, files in by_key.items() if k in medias]
+        conf = cfgmod.load_config()
+        own = bool(conf["cinema"]["library_folders"])      # com pastas próprias, Animes não aparecem aqui
+        unlinked = [file_view(f) for f in db.files_all()
+                    if f["id"] not in linked_ids and (not own or cinema_settings.is_cinema_path(f["path"], conf))]
+        return {"entries": entries, "unlinked_files": unlinked}
+
+    @app.post("/api/tmdb/link")
+    async def tmdb_link(body: dict = Body(...)):
+        fid = str(body.get("file_id") or "").strip()
+        mtype = str(body.get("media_type") or "").strip()
+        raw_id = str(body.get("tmdb_id") or "")
+        # título do Cinemeta (tt…): os metadados já foram guardados ao abrir os detalhes
+        tid = raw_id if re.fullmatch(r"tt\d+", raw_id) and db.tmdb_media_get(f"{mtype}:{raw_id}") \
+            else to_int(body.get("tmdb_id"))
+        if mtype not in ("movie", "tv") or not tid:
+            raise HTTPException(400, "media_type (movie/tv) e tmdb_id são obrigatórios")
+        f = db.file_get(fid)
+        if not f:
+            raise HTTPException(404, "arquivo não encontrado")
+        tkey = f"{mtype}:{tid}"
+        if not db.tmdb_media_get(tkey):
+            try:
+                det = await tmdb.details(mtype, tid, lang=_tmdb_lang())
+                if not det.get("item"):
+                    db.tmdb_media_upsert({
+                        "id": tid, "tmdb_key": tkey, "media_type": mtype,
+                        "title": str(body.get("title") or f.get("parsed_title") or tkey),
+                        "year": to_int(body.get("year")), "poster": safe_img(body.get("poster")),
+                    })
+            except TMDBError:
+                db.tmdb_media_upsert({
+                    "id": tid, "tmdb_key": tkey, "media_type": mtype,
+                    "title": str(body.get("title") or f.get("parsed_title") or tkey),
+                    "year": to_int(body.get("year")), "poster": safe_img(body.get("poster")),
+                })
+        season = to_int(body.get("season"))
+        episode = to_int(body.get("episode"))
+        db.tmdb_link_file(fid, tkey, season=season, episode=episode)
+        return {"ok": True, "files": _tmdb_files_for(tkey)}
+
+    @app.delete("/api/tmdb/link/{fid}")
+    async def tmdb_unlink(fid: str):
+        if not re.fullmatch(r"[0-9a-f]{20}", fid or ""):
+            raise HTTPException(404, "arquivo desconhecido")
+        return {"ok": db.tmdb_unlink_file(fid)}
+
+    @app.get("/api/tmdb/tv/{tmdb_id}/season/{season}")
+    async def tmdb_season(tmdb_id: int, season: int, lang: str = ""):
+        try:
+            res = await tmdb.season_details(tmdb_id, season, lang=_tmdb_lang(lang))
+        except TMDBError as e:
+            raise HTTPException(502, str(e)) from e
+        files = _tmdb_files_for(f"tv:{tmdb_id}")
+        s_files = [f for f in files if f.get("season") == season]
+        return {**res, "files": s_files}
+
+    @app.get("/api/tmdb/{media_type}/{tmdb_id}")
+    async def tmdb_details(media_type: str, tmdb_id: int, lang: str = ""):
+        if media_type not in ("movie", "tv"):
+            raise HTTPException(404, "tipo inválido")
+        try:
+            res = await tmdb.details(media_type, tmdb_id, lang=_tmdb_lang(lang))
+        except TMDBError as e:
+            cached = db.tmdb_media_get(f"{media_type}:{tmdb_id}")
+            if cached:
+                res = {"configured": tmdb.is_configured(), "item": cached, "stale": True}
+            else:
+                raise HTTPException(502, str(e)) from e
+        return {**res, "files": _tmdb_files_for(f"{media_type}:{tmdb_id}")}
+
+    @app.get("/api/tmdb/{media_type}/{tmdb_id}/sources")
+    async def tmdb_sources(media_type: str, tmdb_id: int, season: int | None = None,
+                           episode: int | None = None, allow_pack: bool = True, provider: str = ""):
+        if media_type not in ("movie", "tv"):
+            raise HTTPException(404, "tipo inválido")
+        tkey = f"{media_type}:{tmdb_id}"
+        meta = db.tmdb_media_get(tkey)
+        if not meta or "alternative_titles" not in meta:
+            try:
+                res = await tmdb.details(media_type, tmdb_id, lang=_tmdb_lang())
+                meta = res.get("item") or meta
+            except TMDBError as e:
+                if not meta:
+                    raise HTTPException(502, str(e)) from e
+        if not meta:
+            raise HTTPException(404, "título não encontrado")
+        provs = registry.enabled()
+        if provider:
+            provs = [p for p in provs if p.id in set(provider.split(","))]
+        if not provs:
+            return {"results": [], "errors": [], "queries": [], "providers": 0}
+        out = await media_matcher.aggregate_media(provs, meta, season=season, episode=episode,
+                                                    allow_pack=allow_pack)
+        return {**out, "providers": len(provs)}
+
     # ---- Biblioteca -----------------------------------------------------------
     @app.post("/api/library/scan")
     async def scan():
         if scan_lock.locked():
             raise HTTPException(409, "varredura já em andamento")
         async with scan_lock:
-            paths = cfgmod.load_config()["library"]["paths"]
-            found = await run_in_threadpool(scanner.scan_paths, paths)
+            conf = cfgmod.load_config()
+            found = await run_in_threadpool(scanner.scan_paths, conf["library"]["paths"])
+            found = [p for p in found if not cinema_settings.is_cinema_path(p, conf)]
             groups: dict[tuple, list[tuple[str, scanner.Release]]] = {}
             keep = set()
             for p in found:
@@ -775,6 +1203,7 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                 f = db.file_get(fid)
                 if not f["locked"] and not f["media_id"]:
                     groups.setdefault((scanner.normalize_title(rel.title), rel.season), []).append((fid, rel))
+            keep |= {f["id"] for f in db.files_all() if cinema_settings.is_cinema_path(f["path"], conf)}
             removed = db.files_prune(keep)
             offline, matched = False, 0
             for (_, _), items in list(groups.items())[:MAX_MATCH_GROUPS]:
@@ -792,7 +1221,8 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                         db.set_match(fid, int(m["id"]), locked=False, score=round(score, 3))
                         matched += 1
             total = len(found)
-            unmatched = sum(1 for f in db.files_all() if not f["media_id"])
+            unmatched = sum(1 for f in db.files_all()
+                            if not f["media_id"] and not cinema_settings.is_cinema_path(f["path"], conf))
             return {"files": total, "matched_now": matched, "unmatched": unmatched,
                     "removed": removed, "offline": offline}
 
@@ -800,7 +1230,10 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
     async def library():
         entries: dict[int, dict] = {}
         unmatched = []
+        conf = cfgmod.load_config()
         for f in db.files_all():
+            if cinema_settings.is_cinema_path(f["path"], conf):
+                continue
             v = file_view(f)
             if not f["media_id"]:
                 unmatched.append(v)
@@ -833,8 +1266,17 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
             f = db.file_get(row["file_id"])
             if not f:
                 continue
-            out.append({"file": file_view(f), "media": db.media_get(f["media_id"]) if f["media_id"] else None})
-        return {"items": out}
+            out.append((row["updated_at"], {"file": file_view(f),
+                                            "media": db.media_get(f["media_id"]) if f["media_id"] else None}))
+        for row in db.anime_continue():   # assistido por streaming: não há arquivo, o cartão leva à obra
+            m = db.media_get(row["anilist_id"])
+            local = [t for t, i in out if i["media"] and i["media"].get("id") == row["anilist_id"]]
+            if not m or (local and max(local) >= row["updated_at"]):
+                continue
+            out = [(t, i) for t, i in out if not (i["media"] and i["media"].get("id") == row["anilist_id"])]
+            out.append((row["updated_at"], {"stream": True, "media": m, "file": {
+                "id": None, "episode": row["episode"] or None, "position": row["position"], "duration": row["duration"]}}))
+        return {"items": [i for _, i in sorted(out, key=lambda x: x[0], reverse=True)]}
 
     # ---- cache de vídeo preparado ---------------------------------------------
     async def cache_view() -> dict:
@@ -843,7 +1285,28 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         active = "libx264" if cfg["video_encoder"] == "cpu" else detected
         return {**jobs.stats(), "limit_bytes": cache_limit(), "limit_gb": cfg["media_cache_max_gb"],
                 "encoder": mediamod.ENCODER_LABELS[active], "detected": mediamod.ENCODER_LABELS[detected],
-                "preference": cfg["video_encoder"]}
+                "preference": cfg["video_encoder"],
+                "hls_bytes": await run_in_threadpool(hls.size),
+                "subs_bytes": await run_in_threadpool(hlsmod.dir_bytes, cfgmod.cache_dir() / "subs")}
+
+    def clear_subs() -> int:
+        """Apaga `cache/subs/<fid>` sem uso; as falas originais ficam no banco e são reextraídas sob demanda."""
+        root = cfgmod.cache_dir() / "subs"
+        freed = 0
+        try:
+            dirs = [p for p in root.iterdir() if p.is_dir() and not p.is_symlink()]
+        except OSError:
+            return 0
+        for p in dirs:
+            with subs_lock:
+                busy = subs_busy.get(p.name, 0) > 0
+            if busy or hls.for_file(p.name) or jobs.file_in_use(p.name):
+                continue
+            n = hlsmod.dir_bytes(p)
+            shutil.rmtree(p, ignore_errors=True)
+            if not p.exists():
+                freed += n
+        return freed
 
     @app.get("/api/cache/stats")
     async def cache_stats():
@@ -852,705 +1315,67 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
     @app.post("/api/cache/clear")
     async def cache_clear():
         result = await run_in_threadpool(jobs.clear)
-        return {**result, **(await cache_view())}
+        freed_hls = await run_in_threadpool(hls.clear_idle, 60)
+        freed_subs = await run_in_threadpool(clear_subs)
+        return {**result, "freed_hls": freed_hls, "freed_subs": freed_subs, **(await cache_view())}
 
     # ---- Arquivo / player -----------------------------------------------------
-    @app.get("/api/files/{fid}")
-    async def file_info(fid: str):
-        f, p = get_file(fid)
-        pr = await get_probe(fid, p)
-        cfg = cfgmod.load_config()
-        subs = await sub_tracks(fid, p)
-        target = cfg["translation"]["target"]
-        original, aux = pick_tracks(subs, target, db.choice_get(fid), cfg["subtitles"].get("prefer_embedded", True))
-        audio = [{"index": a.index, "label": a.title or a.lang or f"Áudio {a.index}", "lang": a.lang,
-                  "codec": a.codec, "default": a.default} for a in pr.audio]
-        return {"file": file_view(f), "duration": pr.duration, "subtitles": subs, "audio": audio,
-                "chapters": pr.chapters, "queue": await run_in_threadpool(episode_queue, f),   # stats em disco lento
-                "mode": mediamod.play_mode(p, pr),
-                "media": db.media_get(f["media_id"]) if f["media_id"] else None,
-                "target": target, "original": original, "aux": aux,
-                "subtitle_providers": sub_client().enabled()}
+    _cinema_subs: dict = {"fn": None}
 
-    def episode_queue(cur: dict) -> list[dict]:
-        """Arquivos locais da mesma obra, um por episódio (o atual e o mesmo grupo têm preferência)."""
-        same = db.files_siblings(cur["media_id"], cur["parsed_title"])
-        same.sort(key=lambda f: (f["id"] != cur["id"], f["grp"] != cur["grp"], Path(f["path"]).name))
-        picked: dict = {}
-        for f in same:
-            key = (f["season"] or 0, f["episode"]) if f["episode"] is not None else f["id"]
-            if key not in picked and (f["id"] == cur["id"] or Path(f["path"]).is_file()):
-                picked[key] = f
-        rows = sorted(picked.values(), key=lambda f: (f["season"] or 0, f["episode"] if f["episode"] is not None else 1e9,
-                                                      Path(f["path"]).name))
-        def watched(f: dict) -> bool:
-            pg = db.progress_get(f["id"]) or {}
-            dur, pos = pg.get("duration") or 0, pg.get("position") or 0
-            return dur > 0 and pos / dur >= 0.9
-        return [{"id": f["id"], "episode": f["episode"], "season": f["season"], "name": Path(f["path"]).name,
-                 "current": f["id"] == cur["id"], "watched": watched(f)} for f in rows]
+    async def _attach_addon_subs(fid: str, meta: dict):
+        fn = _cinema_subs["fn"]
+        if fn is not None:
+            return await fn(fid, meta)
+        return None
 
-    # ---- trilhas de legenda: embutida (s), arquivo ao lado (x), pronta/upload (u) --------
-    async def sub_tracks(fid: str, p: Path) -> list[dict]:
-        pr = await get_probe(fid, p)
-        out = [{"key": f"s{t.index}", "label": t.title or t.lang or "", "lang": t.lang,
-                "code": lang_code(t.lang, ""), "codec": t.codec, "text": t.text, "default": t.default,
-                "kind": "embedded"} for t in pr.subtitles]
-        for i, sc in enumerate(sidecars(p)):
-            parts = sc.stem.split(".")
-            lang = parts[-1] if len(parts) > 1 and len(parts[-1]) <= 5 else ""
-            out.append({"key": f"x{i}", "label": sc.name, "lang": lang, "code": lang_code(lang, ""),
-                        "codec": sc.suffix[1:].lower(), "text": True, "default": False, "kind": "sidecar"})
-        for s in db.sub_list(fid):
-            kind = "upload" if s["source"] == "upload" else "external"
-            out.append({"key": f"u{s['id']}", "label": s['label'],
-                        "lang": s["lang"] or "", "code": s["lang"] or "", "codec": "srt", "text": True,
-                        "default": False, "kind": kind})
-        return out
+    _player = player_routes.register(
+        app,
+        db=db,
+        jobs=jobs,
+        hls=hls,
+        streams=streams,
+        tq=tq,
+        ext_player=ext_player,
+        discord_rpc=discord_rpc,
+        subs_lock=subs_lock,
+        subs_busy=subs_busy,
+        subs_tried=subs_tried,
+        get_file=get_file,
+        get_probe=get_probe,
+        sidecars=sidecars,
+        file_view=file_view,
+        cinema_origin=cinema_origin,
+        own_engine=own_engine,
+        lang_code=lang_code,
+        focus_index=focus_index,
+        range_response=range_response,
+        subtitle_transport=subtitle_transport,
+        llm_memo=llm_memo,
+        attach_addon_subs=_attach_addon_subs,
+        web_dir=WEB_DIR,
+        max_at=MAX_AT,
+        window_wait=WINDOW_WAIT,
+    )
+    file_info = _player["file_info"]
+    sub_tracks = _player["sub_tracks"]
+    auto_aux = _player["auto_aux"]
+    pick_tracks = _player["pick_tracks"]
+    load_track = _player["load_track"]
+    build_cues = _player["build_cues"]
+    prewarm = _player["prewarm"]
+    start_prepare = _player["start_prepare"]
+    job_key = _player["job_key"]
 
-    def auto_aux(tracks: list[dict], orig: str | None, target: str, choice: dict, prefer: bool) -> str:
-        """Trilha de tradução: escolha salva → faixa no idioma alvo (se preferida) → IA."""
-        keys = {t["key"]: t for t in tracks if t["text"]}
-        want = choice.get("aux")
-        if want in ("ai", "none") or (want in keys and want != orig):
-            return want
-        if prefer:
-            tb = submod.base_lang(target)
-            for kinds in (("embedded", "sidecar"), ("external", "upload")):
-                hit = next((t for t in keys.values() if t["kind"] in kinds and t["key"] != orig
-                            and submod.base_lang(t["code"]) == tb), None)
-                if hit:
-                    return hit["key"]
-        return "ai"
-
-    def pick_tracks(tracks: list[dict], target: str, choice: dict, prefer: bool) -> tuple[str | None, str]:
-        """(original, tradução) sugeridos: o original é a faixa texto em outro idioma (a padrão primeiro)."""
-        keys = {t["key"]: t for t in tracks if t["text"]}
-        orig = choice.get("original") if choice.get("original") in keys else None
-        if not orig:
-            tb = submod.base_lang(target)
-            pool = [t for t in keys.values() if submod.base_lang(t["code"]) != tb] or list(keys.values())
-            pool.sort(key=lambda t: (t["kind"] in ("external", "upload"), not t["default"]))
-            orig = pool[0]["key"] if pool else None
-        return orig, auto_aux(tracks, orig, target, choice, prefer)
-
-    def sub_client() -> submod.SubtitleClient:
-        return submod.SubtitleClient(cfgmod.load_config()["subtitles"], transport=subtitle_transport)
-
-    def job_key(fid: str, audio: int | None, pr: mediamod.Probe, mode: str = "") -> str:
-        default = pr.audio[0].index if pr.audio else None     # pedir a faixa padrão = não pedir faixa
-        # remux com vídeo copiado (AV1/HEVC) tem chave própria: nunca vira resposta para quem só toca H.264
-        copy = mode == "remux" and bool(pr.video) and pr.video[0].codec not in mediamod.BROWSER_VIDEO
-        return f"{fid}-a{audio if audio not in (None, default) else 'd'}{'-cp' if copy else ''}"
-
-    def start_prepare(fid: str, p: Path, pr: mediamod.Probe, audio: int | None, mode: str) -> dict:
-        return jobs.start(job_key(fid, audio, pr, mode), p, mode, audio, duration=pr.duration,
-                          source=pr.video[0].codec if pr.video else "")
-
-    def mode_for(p: Path, pr: mediamod.Probe, audio: int | None, caps: str | None) -> str:
-        return mediamod.play_mode(p, pr, audio, mediamod.parse_caps(caps))
-
-    @app.post("/api/files/{fid}/prepare")
-    async def prepare(fid: str, audio: int | None = None, caps: str | None = None):
-        f, p = get_file(fid)
-        pr = await get_probe(fid, p)
-        if audio is not None and audio not in {a.index for a in pr.audio}:
-            raise HTTPException(400, "faixa de áudio inválida")
-        mode = mode_for(p, pr, audio, caps)
-        if mode == "direct":
-            return {"state": "ready", "mode": "direct"}
-        st = start_prepare(fid, p, pr, audio, mode)
-        view = mediamod.job_view(st)
-        return {**view, "state": st["state"], "phase": view["state"], "mode": st["mode"]}
-
-    # ---- HLS progressivo (transcode obrigatório): toca em ~3–5 s enquanto o resto é gerado ----
-    @app.post("/api/files/{fid}/hls/start")
-    async def hls_start(fid: str, audio: int | None = None, caps: str | None = None):
-        f, p = get_file(fid)
-        pr = await get_probe(fid, p)
-        if audio is not None and audio not in {a.index for a in pr.audio}:
-            raise HTTPException(400, "faixa de áudio inválida")
-        if mode_for(p, pr, audio, caps) != "transcode":
-            raise HTTPException(409, "este arquivo não precisa de HLS")
-        try:
-            s = await run_in_threadpool(hls.create, fid, p, audio, pr.duration,
-                                        pr.video[0].codec if pr.video else "")
-        except ValueError as e:
-            raise HTTPException(409, str(e)) from e
-        return hls.view(s)
-
-    def hls_session(fid: str, sid: str) -> hlsmod.Session:
-        s = hls.get(sid)
-        if not s or s.fid != fid:
-            raise HTTPException(404, "sessão HLS inexistente")
-        return s
-
-    @app.get("/api/files/{fid}/hls/{sid}/status")
-    async def hls_status(fid: str, sid: str):
-        return hls.view(hls_session(fid, sid))
-
-    @app.post("/api/files/{fid}/hls/{sid}/stop")
-    async def hls_stop(fid: str, sid: str):
-        hls_session(fid, sid)
-        await run_in_threadpool(hls.stop, sid)
-        return {"ok": True}
-
-    @app.get("/api/files/{fid}/hls/{sid}/index.m3u8")
-    async def hls_playlist(fid: str, sid: str):
-        s = hls_session(fid, sid)
-        return Response(hls.playlist(s), media_type="application/vnd.apple.mpegurl")
-
-    @app.get("/api/files/{fid}/hls/{sid}/{name}")
-    async def hls_segment(fid: str, sid: str, name: str):
-        s = hls_session(fid, sid)
-        n = hlsmod.segment_index(name)
-        if n is None:
-            raise HTTPException(404, "segmento inválido")
-        path = await run_in_threadpool(hls.segment, s, n)
-        if path is None:
-            raise HTTPException(404, "segmento indisponível")
-        return FileResponse(path, media_type="video/mp2t")
-
-    @app.post("/api/files/{fid}/preprepare-next")
-    async def preprepare_next(fid: str):
-        cfg = cfgmod.load_config()
-        if not cfg.get("preprepare_next_episode", True):
-            return {"state": "disabled"}
-        f, _ = get_file(fid)
-        q = await run_in_threadpool(episode_queue, f)
-        cur_idx = next((i for i, item in enumerate(q) if item.get("current")), -1)
-        if cur_idx < 0 or cur_idx + 1 >= len(q):
-            return {"state": "none"}
-        nxt_id = q[cur_idx + 1]["id"]
-        _, nxt_p = get_file(nxt_id)
-        nxt_pr = await get_probe(nxt_id, nxt_p)
-        mode = mediamod.play_mode(nxt_p, nxt_pr, None)
-        if mode == "direct":
-            return {"state": "direct", "next_id": nxt_id}
-        st = jobs.start_background(job_key(nxt_id, None, nxt_pr), nxt_p, mode, None, duration=nxt_pr.duration,
-                                   source=nxt_pr.video[0].codec if nxt_pr.video else "")
-        return {"state": st.get("state"), "next_id": nxt_id}
-
-    @app.get("/api/files/{fid}/prepare/status")
-    async def prepare_status(fid: str, audio: int | None = None, caps: str | None = None):
-        f, p = get_file(fid)
-        pr = await get_probe(fid, p)
-        mode = mode_for(p, pr, audio, caps)
-        if mode == "direct":
-            return {**mediamod.job_view(None), "state": "ready", "percent": 100}
-        return mediamod.job_view(jobs.status(job_key(fid, audio, pr, mode)))
-
-    @app.get("/api/files/{fid}/stream")
-    async def stream(fid: str, request: Request, audio: int | None = None, caps: str | None = None):
-        f, p = get_file(fid)
-        pr = await get_probe(fid, p)
-        target = p
-        mode = mode_for(p, pr, audio, caps)
-        if mode != "direct":
-            key = job_key(fid, audio, pr, mode)
-            st = jobs.status(key)
-            if not st or st["state"] != "ready":
-                raise HTTPException(409, "vídeo ainda em preparo")
-            jobs.touch(key)
-            target = Path(st["path"])
-        return range_response(target, request.headers.get("range"))
-
-    @app.get("/api/files/{fid}/cues")
-    async def cues(fid: str, track: str, translate: bool = True, target: str | None = None, aux: str | None = None):
-        return await build_cues(fid, track, translate, target, aux)
-
-    async def load_track(fid: str, p: Path, track: str) -> tuple[list[dict], str]:
-        """(cues, idioma) de uma trilha; embutidas/ao lado ficam no cache `cues` com target "orig"."""
-        if not re.fullmatch(r"[sx]\d{1,3}|u\d{1,9}", track or ""):
-            raise HTTPException(400, "faixa inválida")
-        if track[0] == "u":
-            hit = db.sub_cues(fid, int(track[1:]))
-            if not hit:
-                raise HTTPException(404, "legenda não encontrada")
-            return hit[1], hit[0]["lang"] or "en"
-        orig = db.cues_get(fid, track, "orig")
-        src_lang = "en"
-        out_dir = cfgmod.cache_dir() / "subs" / fid
-        if track[0] == "s":
-            pr = await get_probe(fid, p)
-            t = next((t for t in pr.subtitles if t.index == int(track[1:])), None)
-            if not t:
-                raise HTTPException(404, "faixa não encontrada")
-            if not t.text:
-                raise HTTPException(422, "faixa de legenda em imagem (PGS/VobSub) não suportada")
-            src_lang = lang_code(t.lang)
-            if orig is None:
-                try:
-                    sub = await run_in_threadpool(mediamod.extract_subtitle, p, t.index, out_dir, t.codec)
-                except (RuntimeError, OSError) as e:
-                    raise HTTPException(500, str(e)) from e
-        else:
-            side = sidecars(p)
-            i = int(track[1:])
-            if i >= len(side):
-                raise HTTPException(404, "legenda externa não encontrada")
-            sub = side[i]
-            parts = sub.stem.split(".")
-            src_lang = lang_code(parts[-1] if len(parts) > 1 else "", "en")
-        if orig is None:
-            try:
-                orig = await run_in_threadpool(mediamod.load_cues, sub)
-            except Exception as e:  # noqa: BLE001 — legenda ilegível
-                raise HTTPException(422, f"legenda ilegível: {e}") from e
-            db.cues_put(fid, track, "orig", orig)
-        return orig, src_lang
-
-    async def build_cues(fid: str, track: str, translate: bool = True, target: str | None = None,
-                         aux: str | None = None, fresh: bool = False) -> dict:
-        """Original + tradução em 3 níveis: faixa no idioma alvo (embutida/ao lado) → pronta/upload → IA.
-
-        `cues` mantém o formato antigo (com `tr` quando a IA traduz); trilhas independentes vêm em
-        `aux_cues`, com tempos próprios. `fresh` ignora o cache da IA (Retraduzir) e o sobrescreve."""
-        f, p = get_file(fid)
-        cfg = cfgmod.load_config()
-        target = target or cfg["translation"]["target"]
-        orig, src_lang = await load_track(fid, p, track)
-        result = {"cues": orig, "source": src_lang, "target": target, "translated": False, "warning": None,
-                  "track": track, "aux_track": None, "aux_source": None, "aux_label": "", "aux_lang": "",
-                  "aux_cues": None}
-        if not translate or not orig or submod.base_lang(src_lang) == submod.base_lang(target):
-            return result
-        tracks = await sub_tracks(fid, p)
-        if aux is None:
-            aux = auto_aux(tracks, track, target, db.choice_get(fid), cfg["subtitles"].get("prefer_embedded", True))
-        meta = next((t for t in tracks if t["key"] == aux and t["text"] and aux != track), None)
-        if meta:
-            try:
-                aux_cues, aux_lang = await load_track(fid, p, aux)
-            except HTTPException as e:
-                result["warning"] = f"trilha de tradução indisponível ({e.detail}); usando a IA"
-            else:
-                result.update(aux_track=aux, aux_source=AUX_SOURCE[meta["kind"]], aux_label=meta["label"],
-                              aux_lang=meta["code"] or aux_lang, aux_cues=aux_cues, translated=True)
-                return result
-        if aux == "none":
-            result["aux_track"] = "none"
-            return result
-        result.update(aux_track="ai", aux_source="ai", aux_label="IA")
-        tr = None if fresh else db.cues_get(fid, track, target)
-        if tr is None:
-            own = own_engine(cfg)
-            texts = [c["text"] for c in orig]
-            try:
-                tr = await own.translate(texts, src_lang, target, glossary=db.glossary_pairs(f["media_id"]))
-            except EngineError as e:
-                result["warning"] = str(e)
-                return result
-            missing = sum(1 for src, out in zip(texts, tr) if src.strip() and not out)
-            if missing:
-                result["warning"] = f"{missing} fala(s) ficaram sem tradução; reabra a legenda para tentar de novo."
-            else:
-                db.cues_put(fid, track, target, tr)
-        result["cues"] = [{**c, "tr": tr[i] if i < len(tr) else ""} for i, c in enumerate(orig)]
-        result["translated"] = True
-        return result
-
-    # ---- legendas: escolha de trilhas, busca pronta, upload e retradução ----------------
-    def sub_role(body: dict) -> str:
-        role = str(body.get("role") or "aux")
-        if role not in SUB_ROLES:
-            raise HTTPException(400, "role inválido (aux ou original)")
-        return role
-
-    def sub_lang(raw, default: str) -> str:
-        lang = str(raw or default)
-        if lang not in LANG_NAMES:
-            raise HTTPException(400, "idioma não suportado")
-        return lang
-
-    def store_sub(fid: str, name: str, text: str, lang: str, source: str, role: str) -> dict:
-        try:
-            cues = mediamod.cues_from_text(text)
-        except Exception as e:  # noqa: BLE001 — legenda ilegível
-            raise HTTPException(422, f"legenda ilegível: {str(e)[:200]}") from e
-        if not cues:
-            raise HTTPException(422, "a legenda não tem falas")
-        label = (Path(name).stem or "legenda")[:80]
-        key = f"u{db.sub_add(fid, lang, source, label, cues)}"
-        db.choice_set(fid, **{role: key})
-        return {"track": key, "role": role, "count": len(cues), "label": label, "lang": lang, "source": source}
-
-    @app.post("/api/files/{fid}/subtitles/select")
-    async def subs_select(fid: str, body: dict = Body(...)):
-        f, p = get_file(fid)
-        keys = {t["key"] for t in await sub_tracks(fid, p) if t["text"]}
-        patch = {}
-        if "original" in body:
-            if body["original"] not in keys:
-                raise HTTPException(400, "faixa original inválida")
-            patch["original"] = body["original"]
-        if "aux" in body:
-            if body["aux"] not in keys | {"ai", "none"}:
-                raise HTTPException(400, "trilha de tradução inválida")
-            patch["aux"] = body["aux"]
-        return db.choice_set(fid, **patch)
-
-    sub_results: OrderedDict[str, tuple[str, submod.SubResult]] = OrderedDict()
-
-    @app.get("/api/files/{fid}/subtitles/search")
-    async def subs_search(fid: str, lang: str | None = None, q: str | None = None):
-        f, p = get_file(fid)
-        lang = sub_lang(lang, cfgmod.load_config()["translation"]["target"])
-        m = db.media_get(f["media_id"]) if f["media_id"] else None
-        t = (m or {}).get("title") or {}
-        title = (q or "").strip()[:200] or t.get("romaji") or t.get("english") or f["parsed_title"] or p.stem
-        client = sub_client()
-        info = {"title": title, "episode": f["episode"], "lang": lang}
-        if not client.enabled(lang):
-            return {"results": [], "errors": [], "providers": [], "query": info,
-                    "hint": "Cadastre uma chave gratuita (SubDL, OpenSubtitles ou Jimaku) em Configurações → Legendas prontas."}
-        mh = await run_in_threadpool(submod.moviehash, p)
-        query = submod.SubQuery(title, lang, f["episode"], f["season"], f["media_id"], mh, p.name,
-                                f["grp"] or "", f["resolution"] or "")
-        results, errors = await client.search(query)
-        out = []
-        for r in results[:40]:
-            token = secrets.token_hex(8)
-            sub_results[token] = (fid, r)
-            out.append(r.public(token))
-        while len(sub_results) > 500:
-            sub_results.popitem(last=False)
-        return {"results": out, "errors": errors, "providers": client.enabled(lang), "query": info}
-
-    @app.post("/api/files/{fid}/subtitles/apply")
-    async def subs_apply(fid: str, body: dict = Body(...)):
-        f, p = get_file(fid)
-        role = sub_role(body)
-        hit = sub_results.get(str(body.get("token") or ""))
-        if not hit or hit[0] != fid:
-            raise HTTPException(404, "resultado de busca expirado; busque de novo")
-        r = hit[1]
-        try:
-            name, text = await sub_client().download(r, f["episode"])
-        except submod.SubtitleError as e:
-            raise HTTPException(502, f"{submod.PROVIDERS[r.provider]['label']}: {e}") from e
-        return store_sub(fid, name, text, lang_code(r.lang, r.lang), "external", role)
-
-    @app.post("/api/files/{fid}/subtitles/upload")
-    async def subs_upload(fid: str, body: dict = Body(...)):
-        get_file(fid)
-        role = sub_role(body)
-        content, name = body.get("content"), str(body.get("name") or "legenda.srt")[:200]
-        if not isinstance(content, str) or not content.strip():
-            raise HTTPException(400, "arquivo de legenda vazio")
-        if len(content.encode("utf-8")) > submod.MAX_SUB_BYTES:
-            raise HTTPException(413, "legenda grande demais (máx. 5 MB)")
-        if Path(name).suffix.lower() not in submod.SUB_EXT:
-            raise HTTPException(400, "envie um arquivo .srt, .ass, .ssa ou .vtt")
-        lang = sub_lang(body.get("lang"), cfgmod.load_config()["translation"]["target"] if role == "aux" else "en")
-        return store_sub(fid, Path(name.replace("\\", "/")).name, content, lang, "upload", role)
-
-    @app.post("/api/files/{fid}/subtitles/retranslate")
-    async def subs_retranslate(fid: str, body: dict = Body(...)):
-        """Nova tradução por IA (com o glossário atual); só sobrescreve o cache se vier completa."""
-        get_file(fid)
-        track = str(body.get("track") or "")
-        llm_memo.clear()
-        db.choice_set(fid, aux="ai")
-        return await build_cues(fid, track, True, None, aux="ai", fresh=True)
-
-    # ---- glossário por obra ---------------------------------------------------------
-    @app.get("/api/anime/{anilist_id}/glossary")
-    async def glossary_get(anilist_id: int):
-        return {"items": db.glossary_list(anilist_id)}
-
-    @app.post("/api/anime/{anilist_id}/glossary")
-    async def glossary_add(anilist_id: int, body: dict = Body(...)):
-        src = str(body.get("source_term") or "").strip()
-        tgt = str(body.get("target_term") or "").strip()
-        note = str(body.get("note") or "").strip()
-        if anilist_id <= 0 or not src or not tgt:
-            raise HTTPException(400, "informe o termo original e a tradução")
-        if len(src) > 200 or len(tgt) > 200 or len(note) > 500:
-            raise HTTPException(400, "termo longo demais (máx. 200 caracteres; nota 500)")
-        items = db.glossary_list(anilist_id)
-        if len(items) >= 500 and src.casefold() not in {g["source_term"].casefold() for g in items}:
-            raise HTTPException(400, "glossário cheio (máx. 500 termos por obra)")
-        return {"item": db.glossary_save(anilist_id, src, tgt, note)}
-
-    @app.get("/api/anime/{anilist_id}/glossary/export")
-    async def glossary_export(anilist_id: int):
-        return Response(content=glossary_csv(db.glossary_list(anilist_id)).encode("utf-8"),
-                        media_type="text/csv; charset=utf-8",
-                        headers={"Content-Disposition": f'attachment; filename="aiyori-glossario-{int(anilist_id)}.csv"'})
-
-    @app.post("/api/anime/{anilist_id}/glossary/import")
-    async def glossary_import(anilist_id: int, body: dict = Body(...)):
-        text = body.get("csv")
-        if anilist_id <= 0 or not isinstance(text, str) or not text.strip():
-            raise HTTPException(400, "envie o conteúdo do CSV")
-        if len(text) > 500_000:
-            raise HTTPException(400, "arquivo grande demais (máx. 500 KB)")
-        known = {g["source_term"].casefold() for g in db.glossary_list(anilist_id)}
-        added = updated = skipped = 0
-        for src, tgt, note in parse_glossary_csv(text):
-            new = src.casefold() not in known
-            if new and len(known) >= 500:
-                skipped += 1
-                continue
-            db.glossary_save(anilist_id, src, tgt, note)
-            known.add(src.casefold())
-            added, updated = (added + 1, updated) if new else (added, updated + 1)
-        return {"added": added, "updated": updated, "skipped": skipped, "items": db.glossary_list(anilist_id)}
-
-    @app.delete("/api/anime/{anilist_id}/glossary/{item_id}")
-    async def glossary_remove(anilist_id: int, item_id: int):
-        if not db.glossary_delete(anilist_id, item_id):
-            raise HTTPException(404, "termo não encontrado")
-        return {"ok": True}
-
-    @app.post("/api/progress")
-    async def progress(body: dict = Body(...)):
-        fid = str(body.get("file_id") or "")
-        get_file(fid)
-        try:
-            pos, dur = float(body.get("position") or 0), float(body.get("duration") or 0)
-        except (TypeError, ValueError):
-            raise HTTPException(400, "progresso inválido")
-        db.progress_put(fid, max(0.0, pos), max(0.0, dur))
-        jobs.touch_file(fid)   # player aberto: o MP4 em uso não é limpo
-        return {"ok": True}
-
-    # ---- Estudo (motor próprio do Hub) ---------------------------------------------
-    @app.post("/api/explain")
-    async def explain(body: dict = Body(...)):
-        word = str(body.get("word") or "").strip()
-        if not word:
-            raise HTTPException(400, "palavra vazia")
-        engine = own_engine(cfgmod.load_config())
-        try:
-            return await engine.explain(word[:500], str(body.get("sentence") or "")[:2000],
-                                        str(body.get("translation") or "")[:2000],
-                                        str(body.get("source") or "en"), str(body.get("target") or "pt-BR"))
-        except EngineError as e:
-            raise HTTPException(503, f"Explicação indisponível: {e}") from e
-
-    @app.get("/api/vocab")
-    async def vocab_list():
-        return {"items": db.vocab_list()}
-
-    @app.post("/api/vocab")
-    async def vocab_save(body: dict = Body(...)):
-        if not str(body.get("termo") or "").strip() and not str(body.get("frase") or "").strip():
-            raise HTTPException(400, "nada para salvar")
-        return {"ok": True, "item": db.vocab_save(body), "saved_to": "hub"}
-
-    @app.get("/api/vocab/due")
-    async def vocab_due(limit: int = 100):
-        items, total = db.vocab_due(limit)
-        stats = db.vocab_stats()
-        return {"items": items, "count": total, "reviewed_today": stats["reviewed_today"], "stats": stats}
-
-    @app.get("/api/vocab/stats")
-    async def vocab_stats():
-        return db.vocab_stats()
-
-    @app.get("/api/vocab/export")
-    async def vocab_export(format: str = "anki_tsv"):  # noqa: A002 — nome do parâmetro da rota
-        if format == "markdown":
-            return Response(content=notebook_markdown(db.vocab_list()).encode("utf-8"),
-                            media_type="text/markdown; charset=utf-8",
-                            headers={"Content-Disposition": 'attachment; filename="aiyori-caderno.md"'})
-        if format != "anki_tsv":
-            raise HTTPException(400, "formato não suportado (use anki_tsv ou markdown)")
-        return Response(content=anki_tsv(db.vocab_list()).encode("utf-8"),
-                        media_type="text/tab-separated-values; charset=utf-8",
-                        headers={"Content-Disposition": 'attachment; filename="aiyori-caderno.tsv"'})
-
-    @app.post("/api/vocab/{vocab_id}/review")
-    async def vocab_review(vocab_id: str, body: dict = Body(...)):
-        try:
-            item = db.vocab_review(vocab_id, str(body.get("rating") or ""))
-        except ValueError as e:
-            raise HTTPException(400, str(e)) from e
-        if not item:
-            raise HTTPException(404, "item não encontrado")
-        return {"item": item}
-
-    @app.delete("/api/vocab/{vocab_id}")
-    async def vocab_delete(vocab_id: str):
-        if not db.vocab_delete(vocab_id):
-            raise HTTPException(404, "item não encontrado")
-        return {"ok": True}
-
-    # ---- TTS (Vozes Neurais + Kokoro Offline opcional) ------------------------
-    @app.get("/api/tts/voices")
-    async def tts_voices(lang: str | None = None):
-        cfg = cfgmod.load_config()
-        kokoro, cache = await asyncio.gather(
-            run_in_threadpool(tts.kokoro_status),
-            run_in_threadpool(tts.cache_stats),
-        )
-        return {"catalog": tts_catalog(lang), "config": cfg.get("tts") or {},
-                "kokoro": kokoro, "cache": cache}
-
-    @app.post("/api/tts/speak")
-    async def tts_speak(body: dict = Body(...)):
-        text = str(body.get("text") or "").strip()
-        if not text:
-            raise HTTPException(400, "texto vazio")
-        try:
-            audio, media_type, meta = await tts.synthesize(
-                text, lang=body.get("lang"), voice=body.get("voice"),
-                speed=body.get("speed"), engine=body.get("engine"))
-            return Response(content=audio, media_type=media_type,
-                            headers={"X-TTS-Engine": meta["engine"], "X-TTS-Voice": meta["voice"]})
-        except ttsmod.TTSFallbackRequired as e:
-            return JSONResponse({"fallback": "browser", "reason": str(e)}, status_code=503)
-
-    @app.post("/api/tts/preview")
-    async def tts_preview(body: dict = Body(...)):
-        from .tts_voices import find_voice
-        norm, _, v = find_voice(body.get("lang"), body.get("voice"))
-        sample = str(body.get("text") or "").strip() or v["sample_text"]
-        try:
-            audio, media_type, meta = await tts.synthesize(
-                sample, lang=norm, voice=v["id"],
-                speed=body.get("speed"), engine=body.get("engine"))
-            return Response(content=audio, media_type=media_type,
-                            headers={"X-TTS-Engine": meta["engine"], "X-TTS-Voice": meta["voice"]})
-        except ttsmod.TTSFallbackRequired as e:
-            return JSONResponse({"fallback": "browser", "reason": str(e), "sample": sample}, status_code=503)
-
-    @app.get("/api/tts/kokoro/status")
-    async def tts_kokoro_status():
-        kokoro, cache = await asyncio.gather(
-            run_in_threadpool(tts.kokoro_status),
-            run_in_threadpool(tts.cache_stats),
-        )
-        return {**kokoro, "cache": cache}
-
-    @app.post("/api/tts/kokoro/install")
-    async def tts_kokoro_install():
-        return await run_in_threadpool(tts.start_kokoro_install)
-
-    @app.delete("/api/tts/kokoro")
-    async def tts_kokoro_delete():
-        return await run_in_threadpool(tts.remove_kokoro)
-
-    @app.delete("/api/tts/cache")
-    async def tts_cache_clear():
-        res = await run_in_threadpool(tts.cache_clear)
-        cache = await run_in_threadpool(tts.cache_stats)
-        return {**res, "cache": cache}
-
-    # ---- Favoritos e avisos de lançamento -------------------------------------
-    def _latest_aired_episode(aid: int, sched_rows: list[dict], now_ts: float) -> tuple[int, int | None]:
-        best_ep, best_at = 0, None
-        for row in sched_rows:
-            m = row.get("media") or {}
-            if int(m.get("id") or 0) != aid:
-                continue
-            ep = int(row.get("episode") or 0)
-            at = int(row.get("airingAt") or 0)
-            if ep > 0 and at <= now_ts and ep > best_ep:
-                best_ep, best_at = ep, at
-        m = db.media_get(aid) or {}
-        nxt = m.get("nextAiringEpisode") or {}
-        if nxt.get("episode"):
-            nep, nat = int(nxt["episode"]), int(nxt.get("airingAt") or 0)
-            aired = nep if (nat and nat <= now_ts) else (nep - 1 if nep > 1 else 0)
-            if aired > best_ep:
-                best_ep, best_at = aired, nat or best_at
-        return best_ep, best_at
-
-    @app.get("/api/favorites")
-    async def favorites_list():
-        return {"items": db.fav_list()}
-
-    @app.post("/api/favorites/{anilist_id}")
-    async def favorites_add(anilist_id: int, body: dict = Body(default={})):
-        m = db.media_get(anilist_id) or {}
-        t = m.get("title") or {}
-        title_str = str(body.get("title") or t.get("english") or t.get("romaji") or t.get("native") or "").strip()
-        cov = m.get("coverImage") or {}
-        cover_str = str(body.get("cover") or cov.get("large") or cov.get("extraLarge") or "").strip()
-        seen = body.get("last_seen_ep")
-        if seen is None:
-            ep, _ = _latest_aired_episode(anilist_id, db.cached_schedule_entries(), time.time())
-            seen = ep
-        return {"item": db.fav_add(anilist_id, title_str, cover_str, int(seen or 0))}
-
-    @app.delete("/api/favorites/{anilist_id}")
-    async def favorites_remove(anilist_id: int):
-        db.fav_remove(anilist_id)
-        return {"ok": True}
-
-    @app.get("/api/favorites/notifications")
-    async def favorites_notifications():
-        favs = db.fav_list()
-        if not favs:
-            return {"items": [], "count": 0}
-        sched = db.cached_schedule_entries()
-        now_ts = time.time()
-        notes = []
-        for fav in favs:
-            aid = int(fav["anilist_id"])
-            latest_ep, air_at = _latest_aired_episode(aid, sched, now_ts)
-            if latest_ep > int(fav.get("last_seen_ep") or 0):
-                notes.append({
-                    "anilist_id": aid,
-                    "title": fav.get("title") or f"#{aid}",
-                    "cover": fav.get("cover") or "",
-                    "episode": latest_ep,
-                    "airing_at": air_at,
-                })
-        return {"items": notes, "count": len(notes)}
-
-    @app.post("/api/favorites/{anilist_id}/seen")
-    async def favorites_seen(anilist_id: int, body: dict = Body(default={})):
-        ep = body.get("episode")
-        if ep is None:
-            ep, _ = _latest_aired_episode(anilist_id, db.cached_schedule_entries(), time.time())
-        item = db.fav_mark_seen(anilist_id, int(ep or 0))
-        if not item:
-            raise HTTPException(404, "favorito não encontrado")
-        return {"item": item}
-
-    # ---- Player Externo (MPV / VLC / MPC-HC / Custom) -------------------------
-    @app.get("/api/player/external/detect")
-    async def external_detect():
-        return {"players": await run_in_threadpool(extmod.detect_players)}
-
-    @app.get("/api/player/external/status")
-    async def external_status():
-        return ext_player.status()
-
-    @app.post("/api/player/external/launch/{fid}")
-    async def external_launch(fid: str, body: dict = Body(default={})):
-        f, p = get_file(fid)
-        cfg = cfgmod.load_config()
-        kind = str(body.get("player") or cfg.get("external_player") or "mpv")
-        custom_path = str(body.get("path") if "path" in body else (cfg.get("external_player_path") or ""))
-        extra_args = str(body.get("args") if "args" in body else (cfg.get("external_player_args") or ""))
-        sub_files: list[Path] = []
-        try:
-            subs = await sub_tracks(fid, p)
-            target = cfg["translation"]["target"]
-            orig, _ = pick_tracks(subs, target, db.choice_get(fid), cfg["subtitles"].get("prefer_embedded", True))
-            if orig:
-                built = await build_cues(fid, orig, translate=True, target=target)
-                sub_files = extmod.export_cues_to_srt(built.get("cues") or [], cfgmod.cache_dir() / "ext_subs", fid)
-        except Exception:
-            sub_files = []
-        prog = db.progress_get(fid) or {}
-        pos, dur = float(prog.get("position") or 0), float(prog.get("duration") or 0)
-        start_sec = pos if (pos > 5 and (not dur or pos / dur < 0.92)) else 0.0
-        try:
-            st = ext_player.launch(f, kind, custom_path=custom_path, extra_args=extra_args,
-                                   start_sec=start_sec, sub_files=sub_files)
-            return {"ok": True, **st}
-        except ValueError as e:
-            raise HTTPException(400, str(e)) from e
-        except FileNotFoundError as e:
-            raise HTTPException(404, str(e)) from e
-        except OSError as e:
-            raise HTTPException(500, f"Falha ao iniciar player externo: {e}") from e
+    study_routes.register(
+        app,
+        db=db,
+        jobs=jobs,
+        tts=tts,
+        streams=streams,
+        own_engine=own_engine,
+        get_file=get_file,
+        cinema_origin=cinema_origin,
+    )
 
     @app.post("/api/engine/test")
     async def engine_test():
@@ -1572,7 +1397,25 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         return {"ok": True, "active": active, "provider": provider_id, "model": model_id,
                 "label": label, "latency_ms": latency_ms, "sample": sample, "translation": out}
 
-    # ---- Provedores de busca (perfis em data/providers) -------------------------------
+    @app.post("/api/ai/local/models")
+    async def local_ai_models(body: dict = Body(default={})):
+        if not isinstance(body, dict):
+            raise HTTPException(400, "corpo inválido")
+        cfg = cfgmod.load_config()
+        llm = cfg.get("llm") or {}
+        raw_url = body.get("url") if "url" in body else body.get("local_ai_url")
+        if raw_url is None:
+            raw_url = llm.get("local_ai_url") or DEFAULT_LOCAL_AI_URL
+        raw_key = body.get("api_key") if "api_key" in body else body.get("local_ai_api_key")
+        if body.get("clear_api_key"):
+            api_key = ""
+        elif raw_key is None or not str(raw_key).strip() or "•" in str(raw_key):
+            api_key = str(llm.get("local_ai_api_key") or "").strip()
+        else:
+            api_key = str(raw_key).strip()
+        return await list_local_models(str(raw_url or "").strip(), api_key, transport=llm_transport)
+
+    # ---- Fase 2: provedores de busca (perfis em data/providers) ---------------------
     @app.get("/api/providers")
     async def list_providers():
         return {"providers": registry.list_public(), "templates": TEMPLATES, "drivers": list(DRIVERS),
@@ -1617,6 +1460,8 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         try:
             check_url(url)               # recusa já aqui: rede local/privada, esquema estranho
             items = await registry.fetch_profiles(url)
+            # lista remota nunca habilita rede local: "local": true só vale em perfil criado aqui
+            items = [{**it, "local": False} if isinstance(it, dict) else it for it in items]
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         except ProviderError as e:
@@ -1646,23 +1491,167 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
             raise HTTPException(404, "provedor não encontrado") from None
         return await prov.test(str((body or {}).get("query") or "")[:200])
 
-    @app.get("/api/media/{media_id}/sources")
-    async def media_sources(media_id: int, episode: int | None = None, provider: str = ""):
+    async def media_full(media_id: int) -> dict:
         m = db.media_get(media_id)
         if not m or "relations" not in m:      # relações (prequel) e sinônimos só vêm no details completo
             fresh, _, err = await al_call(anilist.details(media_id))
             m = fresh or m
             if not m:
                 raise HTTPException(503 if err else 404, err or "obra não encontrada")
+        return m
+
+    def enabled_providers(provider: str = "") -> list:
         provs = registry.enabled()
         if provider:
             provs = [p for p in provs if p.id in set(provider.split(","))]
-        if not provs:
-            return {"results": [], "errors": [], "queries": [], "providers": 0}
-        out = await provsearch.aggregate(provs, m, episode)
-        return {**out, "providers": len(provs)}
+        return provs
 
-    # ---- Downloads (aria2c) + pipeline pós-download -----------------------------------
+    release_cache: OrderedDict[str, dict] = OrderedDict()
+
+    def parse_audio_filter(raw: str | None) -> str | None:
+        if raw is None or not str(raw).strip():
+            return None
+        val = str(raw).strip().lower().replace("_", "-")
+        if val not in audio_rank.AUDIO_PREFERENCES:
+            raise HTTPException(400, "preferência de áudio inválida")
+        return val
+
+    def effective_dl_prefs(audio: str | None = None) -> dict:
+        cfg = cfgmod.load_config()
+        pref = audio if audio is not None else audio_rank.normalize_preference(cfg.get("audio_preference"))
+        return {**(cfg.get("downloads") or {}), "audio_preference": pref}
+
+    async def search_providers(provs: list, m: dict, episode: int | None, audio: str | None = None) -> dict:
+        prefs = effective_dl_prefs(audio)
+        if not provs:
+            return {"results": [], "errors": [], "queries": [],
+                    "audio_preference": prefs["audio_preference"], "audio_fallback": False}
+        out = await provsearch.aggregate(provs, m, episode, prefs)
+        for r in out.get("results") or []:
+            r.setdefault("source", r.get("provider") or "")
+            rid = r.get("release_id")
+            if rid:
+                release_cache[rid] = r
+                release_cache.move_to_end(rid)
+        while len(release_cache) > 400:
+            release_cache.popitem(last=False)
+        return out
+
+    def _release_summary(rel: dict) -> dict:
+        ainfo = audio_rank.classify_audio(rel.get("title") or "")
+        return {
+            "release_id": rel.get("release_id") or "",
+            "title": rel.get("title") or "",
+            "resolution": rel.get("resolution"),
+            "group": rel.get("group"),
+            "seeders": rel.get("seeders"),
+            "provider": rel.get("provider") or "",
+            "source": rel.get("source") or rel.get("provider") or "",
+            "audio_badge": rel.get("audio_badge") or ainfo["audio_badge"],
+            "audio_tags": rel.get("audio_tags") or ainfo["audio_tags"],
+        }
+
+    @app.get("/api/media/{media_id}/sources")
+    async def media_sources(media_id: int, episode: int | None = None, provider: str = "", audio: str | None = None):
+        audio_opt = parse_audio_filter(audio)
+        effective_pref = audio_opt if audio_opt is not None else audio_rank.normalize_preference(
+            cfgmod.load_config().get("audio_preference")
+        )
+        m = await media_full(media_id)
+        provs = enabled_providers(provider)
+        out, extra = await asyncio.gather(
+            search_providers(provs, m, episode, audio_opt),
+            anime_sources(m, episode, audio_pref=effective_pref),
+        )
+        addon_matched = any(
+            audio_rank.matches_preference(s.get("audio_tags") or [], effective_pref)
+            for g in (extra.get("addons") or [])
+            for s in (g.get("streams") or [])
+        )
+        prov_matched = any(
+            audio_rank.matches_preference(r.get("audio_tags") or [], effective_pref)
+            for r in (out.get("results") or [])
+        )
+        has_any = bool(out.get("results")) or any(g.get("streams") for g in (extra.get("addons") or []))
+        combined_fallback = bool(effective_pref != "any" and has_any and not (prov_matched or addon_matched))
+        return {**out, "providers": len(provs), **extra,
+                "audio_preference": effective_pref, "audio_fallback": combined_fallback}
+
+    @app.post("/api/media/{media_id}/watch")
+    async def media_watch(media_id: int, body: dict = Body(...)):
+        ep = body.get("episode")
+        if isinstance(ep, bool) or not isinstance(ep, int) or not 0 <= ep <= 9999:
+            raise HTTPException(400, "episódio inválido")
+        audio_opt = parse_audio_filter(body.get("audio"))
+        release_id = str(body.get("release_id") or "").strip()
+        explicit_uri = str(body.get("uri") or body.get("magnet") or body.get("stream_url") or "").strip()
+        manual = bool(release_id or explicit_uri)
+
+        if not manual:
+            local = db.file_for_episode(media_id, ep)
+            if local:
+                return {"action": "play", "file_id": local["id"]}
+
+        m = await media_full(media_id)
+        provs = enabled_providers(str(body.get("provider") or ""))
+        audio_fallback = False
+
+        if manual:
+            chosen = release_cache.get(release_id) if release_id else None
+            if not chosen and explicit_uri:
+                title_raw = str(body.get("title") or m.get("title", {}).get("romaji") or f"Ep {ep}")
+                ainfo = audio_rank.classify_audio(title_raw)
+                chosen = {
+                    "uri": explicit_uri,
+                    "provider": str(body.get("provider") or ""),
+                    "title": title_raw,
+                    "resolution": body.get("resolution"),
+                    "group": body.get("group"),
+                    "seeders": body.get("seeders"),
+                    "release_id": release_id,
+                    "audio_badge": ainfo["audio_badge"],
+                    "audio_tags": ainfo["audio_tags"],
+                }
+            elif not chosen and release_id:
+                if provs:
+                    out = await search_providers(provs, m, ep, audio_opt)
+                    chosen = next((r for r in out["results"] if r.get("release_id") == release_id), None)
+                if not chosen:
+                    raise HTTPException(404, "release não encontrada")
+            best = chosen
+        else:
+            if not provs:
+                return {"action": "choose", "reason": "no_providers", "count": 0}
+            out = await search_providers(provs, m, ep, audio_opt)
+            results = out["results"]
+            audio_fallback = bool(out.get("audio_fallback", False))
+            if not results:
+                return {"action": "choose", "reason": "no_results", "count": 0}
+            best = provsearch.pick_best(results, ep, effective_dl_prefs(audio_opt))
+            if not best:
+                return {"action": "choose", "reason": "no_candidate", "count": len(results)}
+
+        root = download_root(cfgmod.load_config())
+        try:
+            uri, title, episode, dest, mode = _prepare_download_item(
+                {"uri": best["uri"], "provider": best.get("provider") or "", "title": best["title"], "episode": ep,
+                 "mode": "auto"}, root, media_id, m)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        try:
+            row = await manager.add(uri, title=title, anilist_id=media_id, episode=episode,
+                                    dest_dir=dest, mode=mode)
+        except Aria2Error as e:
+            raise HTTPException(503, str(e)) from e
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from e
+        except OSError as e:
+            raise HTTPException(400, f"pasta de downloads inválida: {e.strerror or e}") from e
+        ensure_in_library(root)
+        return {"action": "download", "item": dl_view(row), "reused": bool(row.get("reused")),
+                "release": _release_summary(best), "audio_fallback": audio_fallback}
+
+    # ---- Fase 3: downloads (aria2c) + pipeline pós-download ---------------------------
     def download_root(cfg: dict) -> Path:
         folder = (cfg.get("downloads") or {}).get("dir") or ""
         if folder:
@@ -1672,7 +1661,7 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
             if paths:
                 cand = Path(paths[0])
                 stale_appdata = "appdata\\local\\aiyorihub" in str(cand).lower() and not cand.exists()
-                too_long = os.name == "nt" and len(str(cand)) > 160
+                too_long = platform_os.is_windows() and len(str(cand)) > 160
                 if stale_appdata or too_long:
                     root = cfgmod.default_downloads_dir()
                 else:
@@ -1688,8 +1677,11 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
 
     def ensure_in_library(root: Path) -> None:
         """A pasta de downloads precisa estar na biblioteca, senão a varredura poda os arquivos."""
-        paths = cfgmod.load_config()["library"]["paths"]
+        conf = cfgmod.load_config()
+        paths = conf["library"]["paths"]
         target = root.resolve()
+        if cinema_settings.is_cinema_path(target / "_", conf):
+            return
         for p in paths:
             try:
                 target.relative_to(Path(p).resolve())
@@ -1744,14 +1736,18 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         if not paths:
             return {"status": "error", "error": "nenhum arquivo de vídeo encontrado no download"}
         media_id, want = row["anilist_id"], row["episode_number"]
+        tmdb_key, want_season = row.get("tmdb_key"), row.get("season_number")
         primary: tuple[str, Path] | None = None
         for p in paths:
             rel = scanner.parse_path(p)
             ep = want if len(paths) == 1 and want is not None else rel.episode
-            fid = db.file_upsert(p, {"title": rel.title, "episode": ep, "season": rel.season,
+            sn = want_season if want_season is not None else rel.season
+            fid = db.file_upsert(p, {"title": rel.title, "episode": ep, "season": sn,
                                      "group": rel.group, "resolution": rel.resolution})
             if media_id:
                 db.set_match(fid, int(media_id), locked=True, score=1.0)
+            if tmdb_key:
+                db.tmdb_link_file(fid, str(tmdb_key), season=sn, episode=ep)
             if primary is None or (want is not None and ep == want):
                 primary = (fid, p)
         fid, p = primary
@@ -1765,7 +1761,7 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
             aux = auto_aux(tracks, track, cfg["translation"]["target"], db.choice_get(fid),
                            cfg["subtitles"].get("prefer_embedded", True))
             if aux not in ("ai", "none"):
-                set_status("translating")
+                set_status("translating", file_id=fid, file_path=str(p))
                 try:
                     res = await build_cues(fid, track, True, None, aux)
                 except HTTPException as e:
@@ -1777,7 +1773,7 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         track = await default_text_track(fid, p)
         if not track:
             return {**done, "status": "downloaded", "error": "sem faixa de legenda em texto para pré-traduzir"}
-        set_status("translating")
+        set_status("translating", file_id=fid, file_path=str(p))
         try:
             res = await build_cues(fid, track, True, None)
         except HTTPException as e:
@@ -1793,7 +1789,11 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         proc = aria2_state["proc"]
         return proc is not None and proc.running
 
-    manager = DownloadManager(db, aria2, finish_download, resolver=resolve_download,
+    def judge_for(aid):
+        m = db.media_get(aid) if aid else None
+        return provmatcher.ActiveWork(m).judge if m else None
+
+    manager = DownloadManager(db, aria2, finish_download, resolver=resolve_download, judge_for=judge_for,
                               alive=None if aria2_rpc is not None else aria2_alive)
     app.state.downloads = manager
 
@@ -1821,7 +1821,8 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
             raise HTTPException(400, "número inválido") from None
 
     def _prepare_download_item(body: dict, root: Path, media_id: int | None, media: dict | None,
-                               default_mode: str = "auto") -> tuple[str, str, int | None, Path, str]:
+                               default_mode: str = "auto", tmdb_meta: dict | None = None,
+                               season: int | None = None) -> tuple[str, str, int | None, Path, str]:
         """Valida URI (anti-SSRF), resolve chave Torznab e calcula pasta/título seguros."""
         uri = str(body.get("uri") or "").strip()
         if APIKEY_MARK in uri:   # link de indexador Torznab: repõe a apikey só aqui, no servidor
@@ -1843,22 +1844,42 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         elif not raw_title and uri.startswith(("http://", "https://")):
             raw_title = Path(unquote(urlsplit(uri).path)).stem
         # sobra ~120 caracteres para o nome do arquivo dentro do limite de caminho do Windows
-        folder = safe_name(t.get("english") or t.get("romaji") or raw_title,
-                           max(24, min(80, MAX_PATH - len(str(root)) - 122)))
-        return uri, (raw_title or folder)[:300], episode, root / folder, mode
+        if tmdb_meta:
+            tname = tmdb_meta.get("title") or tmdb_meta.get("original_title") or raw_title
+            if tmdb_meta.get("year") and str(tmdb_meta["year"]) not in tname:
+                tname = f"{tname} ({tmdb_meta['year']})"
+            folder = safe_name(tname, max(24, min(72, MAX_PATH - len(str(root)) - 135)))
+            dest = root / folder / (f"Season {season:02d}" if season is not None else "")
+            if season is None:
+                dest = root / folder
+        else:
+            folder = safe_name(t.get("english") or t.get("romaji") or raw_title,
+                               max(24, min(80, MAX_PATH - len(str(root)) - 122)))
+            dest = root / folder
+        return uri, (raw_title or folder)[:300], episode, dest, mode
+
+    def _tmdb_meta_for(raw_key: str | None) -> tuple[str | None, dict | None]:
+        k = str(raw_key or "").strip()
+        if not k or not re.fullmatch(r"(movie|tv):(tt)?\d+", k):
+            return None, None
+        return k, db.tmdb_media_get(k)
 
     @app.post("/api/downloads")
     async def downloads_add(body: dict = Body(...)):
         media_id = to_int(body.get("media_id"))
         media = db.media_get(media_id) if media_id else None
+        tmdb_key, tmdb_meta = _tmdb_meta_for(body.get("tmdb_key"))
+        season = to_int(body.get("season"))
         root = download_root(cfgmod.load_config())
         try:
-            uri, title, episode, dest, mode = _prepare_download_item(body, root, media_id, media)
+            uri, title, episode, dest, mode = _prepare_download_item(
+                body, root, media_id, media, tmdb_meta=tmdb_meta, season=season)
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
         try:
             row = await manager.add(uri, title=title, anilist_id=media_id,
-                                    episode=episode, dest_dir=dest, mode=mode)
+                                    episode=episode, dest_dir=dest, mode=mode,
+                                    tmdb_key=tmdb_key, season_number=season)
         except Aria2Error as e:
             raise HTTPException(503, str(e)) from e
         except ValueError as e:
@@ -1876,11 +1897,16 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
             raise HTTPException(400, "envie de 1 a 200 itens em items")
         media_id = to_int(body.get("media_id"))
         media = db.media_get(media_id) if media_id else None
+        tmdb_key, tmdb_meta = _tmdb_meta_for(body.get("tmdb_key"))
+        batch_season = to_int(body.get("season"))
         root = download_root(cfgmod.load_config())
         local_eps: set[int] = set()
         if media_id:
             local_eps = {f["episode"] for f in db.files_all()
                          if f.get("media_id") == media_id and f.get("episode") is not None}
+        elif tmdb_key:
+            local_eps = {l["episode"] for l in db.tmdb_links_for(tmdb_key)
+                         if l.get("episode") is not None and (batch_season is None or l.get("season") == batch_season)}
         seen_eps: set[int] = set()
         queued: list[dict] = []
         errors: list[dict] = []
@@ -1891,8 +1917,10 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
             if not isinstance(raw, dict):
                 errors.append({"index": idx, "title": "", "error": "item inválido"})
                 continue
+            item_season = to_int(raw.get("season")) if raw.get("season") not in (None, "") else batch_season
             try:
-                uri, title, episode, dest, mode = _prepare_download_item(raw, root, media_id, media)
+                uri, title, episode, dest, mode = _prepare_download_item(
+                    raw, root, media_id, media, tmdb_meta=tmdb_meta, season=item_season)
             except (HTTPException, ValueError) as e:
                 err_msg = e.detail if isinstance(e, HTTPException) else str(e)
                 errors.append({"index": idx, "title": str(raw.get("title") or "")[:120], "error": err_msg})
@@ -1905,7 +1933,8 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                 continue
             try:
                 row = await manager.add(uri, title=title, anilist_id=media_id,
-                                        episode=episode, dest_dir=dest, mode=mode)
+                                        episode=episode, dest_dir=dest, mode=mode,
+                                        tmdb_key=tmdb_key, season_number=item_season)
             except Aria2Error as e:
                 raise HTTPException(503, str(e)) from e
             except ValueError as e:
@@ -1961,76 +1990,196 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
             raise HTTPException(404, "download não encontrado") from None
         return {"ok": True}
 
-    @app.post("/api/system/open-downloads")
-    async def system_open_downloads(request: Request):
-        client = request.client.host if request.client else ""
-        if not netmod.is_local_client(client):
-            raise HTTPException(403, "Disponível só no computador onde o Hub roda.")
-        root = download_root(cfgmod.load_config())
-        root.mkdir(parents=True, exist_ok=True)
-        try:
-            await run_in_threadpool(open_folder_native, root)
-        except OSError as e:
-            raise HTTPException(500, f"não foi possível abrir a pasta: {e}") from e
-        return {"ok": True}
-
-    @app.post("/api/system/open-logs")
-    async def system_open_logs(request: Request):
-        require_loopback(request)
-        logs = cfgmod.data_dir() / "logs"
-        logs.mkdir(parents=True, exist_ok=True)
-        try:
-            await run_in_threadpool(open_folder_native, logs)
-        except OSError as e:
-            raise HTTPException(500, f"não foi possível abrir a pasta: {e}") from e
-        return {"ok": True}
-
-    # ---- Backup / restauração, espaço em disco e atualização (v1.0.0) -----------
     def require_loopback(request: Request) -> None:
         if not netmod.is_local_client(request.client.host if request.client else ""):
             raise HTTPException(403, "Disponível só no computador onde o Hub roda.")
 
-    @app.get("/api/backup/export")
-    async def backup_export(request: Request, include_keys: int = 0):
-        require_loopback(request)
-        data = await run_in_threadpool(maintenance.build_backup, db, cfgmod.load_config(), __version__, bool(include_keys))
-        name = f"aiyori-hub-backup-{time.strftime('%Y%m%d-%H%M%S')}.zip"
-        return Response(data, media_type="application/zip",
-                        headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+    maintenance_routes.register(
+        app,
+        db=db,
+        jobs=jobs,
+        hls=hls,
+        streams=streams,
+        tts=tts,
+        subs_lock=subs_lock,
+        subs_busy=subs_busy,
+        download_root=download_root,
+        require_loopback=require_loopback,
+        open_folder=lambda p: open_folder_native(p),
+        update_transport=update_transport,
+        update_cache=update_cache,
+        version=__version__,
+    )
 
-    @app.post("/api/backup/restore")
-    async def backup_restore(request: Request):
-        require_loopback(request)
-        declared = request.headers.get("content-length", "")
-        if declared.isdigit() and int(declared) > maintenance.MAX_BACKUP_BYTES:
-            raise HTTPException(413, "backup grande demais")
-        raw = await request.body()
+    async def cinema_provider_search(meta: dict, season: int | None, episode: int | None) -> dict:
+        """Provedores RSS/Torznab do usuário, para um título do Cinemeta."""
+        provs = registry.enabled()
+        if not provs:
+            return {"results": [], "errors": [], "queries": [], "providers": 0}
+        out = await media_matcher.aggregate_media(provs, meta, season=season, episode=episode, allow_pack=True)
+        return {**out, "providers": len(provs)}
+
+    _cinema_subs["fn"] = cinema_routes.register(
+        app, db=db, cfg=cfgmod.load_config, stremio=stremio, streams=streams, manager=manager,
+        download_dir=lambda: cinema_settings.download_root(cfgmod.load_config(), download_root), safe_name=safe_name,
+        ensure_in_library=lambda root: cinema_settings.adopt_download_dir(root) or ensure_in_library(root), dl_view=dl_view, files_for=_tmdb_files_for,
+        require_loopback=require_loopback, provider_sources=cinema_provider_search, tokens=play_tokens,
+        anime_dir=lambda: download_root(cfgmod.load_config()), anime_library=ensure_in_library, tmdb=tmdb)
+    anime_sources = anime_routes.register(
+        app, db=db, cfg=cfgmod.load_config, stremio=stremio, ids=anime_ids, tokens=play_tokens,
+        max_tokens=cinema_routes.MAX_TOKENS, require_loopback=require_loopback)
+
+    cinema_settings.register(app, db=db, scan_lock=scan_lock, require_loopback=require_loopback,
+                             transport=stremio_transport)
+
+    async def search_anime_next(media: dict, next_ep: int) -> list[dict]:
+        cands: list[dict] = []
+        provs = registry.enabled()
+        if provs:
+            agg = await provsearch.aggregate(provs, media, next_ep, cfgmod.load_config().get("downloads"))
+            for item in agg.get("results") or []:
+                uri = str(item.get("uri") or "").strip()
+                if not uri:
+                    continue
+                if APIKEY_MARK in uri:
+                    prof = registry.get(str(item.get("provider") or ""))
+                    if not prof or not prof.get("apikey"):
+                        continue
+                    uri = uri.replace(APIKEY_MARK, quote(prof["apikey"], safe=""))
+                if not registry.uri_allowed(uri):
+                    continue
+                cands.append({
+                    "uri": uri,
+                    "title": item.get("title") or "",
+                    "filename": item.get("title") or "",
+                    "group": item.get("group") or "",
+                    "resolution": item.get("resolution") or "",
+                    "seeders": item.get("seeders") or 0,
+                    "episode": item.get("episode"),
+                    "is_batch": bool(item.get("is_batch")),
+                    "match": (item.get("extra") or {}).get("match") or 0.0,
+                    "is_cinema": False,
+                })
+        extra = await anime_sources(media, next_ep)
+        for grp in extra.get("addons") or []:
+            for v in grp.get("streams") or []:
+                tok = play_tokens.get(v.get("token") or "")
+                if not tok:
+                    continue
+                s = tok["stream"]
+                if s["kind"] == "torrent":
+                    uri = magnet_for(s, tok["title"])
+                    file_idx = s.get("fileIdx")
+                elif s["kind"] == "http" and not s.get("headers"):
+                    try:
+                        await asyncio.to_thread(check_url, s["url"], False, stremio.transport is None)
+                    except ValueError:
+                        continue
+                    uri = s["url"]
+                    file_idx = None
+                else:
+                    continue
+                tags = stream_tags.classify(s)
+                cands.append({
+                    "uri": uri,
+                    "kind": s["kind"],
+                    "title": s.get("title") or "",
+                    "filename": s.get("filename") or s.get("title") or "",
+                    "resolution": tags.get("quality") or "",
+                    "audio": tags.get("audio") or [],
+                    "episode": next_ep,
+                    "is_batch": False,
+                    "file_idx": file_idx,
+                    "seeders": 1 if s["kind"] == "torrent" else 0,
+                    "is_cinema": False,
+                })
+        return cands
+
+    async def search_cinema_next(vid_base: str, season: int, next_ep: int) -> list[dict]:
+        cands: list[dict] = []
+        vid = f"{vid_base}:{season}:{next_ep}"
+        answers = await stremio.streams("series", vid)
+        title_base = f"{vid_base} S{season:02d}E{next_ep:02d}"
+        for grp in answers:
+            for s in cinema_settings.sort_streams(grp.get("streams") or [], cfgmod.load_config()["cinema"]):
+                if s["kind"] == "torrent":
+                    uri = magnet_for(s, title_base)
+                    file_idx = s.get("fileIdx")
+                elif s["kind"] == "http" and not s.get("headers"):
+                    try:
+                        await asyncio.to_thread(check_url, s["url"], False, stremio.transport is None)
+                    except ValueError:
+                        continue
+                    uri = s["url"]
+                    file_idx = None
+                else:
+                    continue
+                raw_name = s.get("filename") or s.get("title") or ""
+                mr = media_matcher.parse_media_release(raw_name)
+                if mr.is_pack or (mr.episode is not None and mr.episode != next_ep):
+                    continue
+                tags = stream_tags.classify(s)
+                cands.append({
+                    "uri": uri,
+                    "kind": s["kind"],
+                    "title": s.get("title") or "",
+                    "filename": raw_name,
+                    "group": mr.group or "",
+                    "resolution": mr.quality or tags.get("quality") or "",
+                    "audio": tags.get("audio") or [],
+                    "episode": next_ep,
+                    "is_batch": False,
+                    "file_idx": file_idx,
+                    "seeders": 1 if s["kind"] == "torrent" else 0,
+                    "is_cinema": True,
+                })
+        return cands
+
+    auto_next = app.state.auto_next = AutoNextManager(
+        db=db,
+        cfg_loader=cfgmod.load_config,
+        manager=manager,
+        streams=streams,
+        prewarm=prewarm,
+        search_anime_next=search_anime_next,
+        search_cinema_next=search_cinema_next,
+        anime_download_root=download_root,
+        cinema_download_root=lambda c: cinema_settings.download_root(c, download_root),
+        ensure_in_library=ensure_in_library,
+        cinema_adopt_dir=lambda root: cinema_settings.adopt_download_dir(root) or ensure_in_library(root),
+    )
+    manager.on_complete = auto_next.on_download_complete
+
+    @app.post("/api/player/auto-next/trigger")
+    async def auto_next_trigger(body: dict = Body(...)):
+        fid = str(body.get("file_id") or "")
+        get_file(fid)
         try:
-            return await run_in_threadpool(maintenance.restore_backup, db, cfgmod.data_dir(), raw, cfgmod.save_config)
-        except maintenance.BackupError as e:
-            raise HTTPException(400, str(e)) from e
+            progress = float(body.get("progress") or 0.0)
+            buffered_ahead = float(body.get("buffered_ahead") or 0.0)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "progresso inválido") from None
+        target = str(body.get("target") or "")
+        opts = {
+            "caps": str(body.get("caps") or "")[:100],
+            "audio_pref": str(body.get("audio_pref") or ""),
+            "target": target if target in LANG_NAMES else "",
+        }
+        return await auto_next.trigger(fid, progress, buffered_ahead=buffered_ahead, prewarm_opts=opts)
 
-    @app.get("/api/storage/stats")
-    async def storage_stats_route(request: Request):
-        require_loopback(request)
-        return await asyncio.to_thread(maintenance.storage_stats, cfgmod.data_dir(), cfgmod.cache_dir())
+    @app.get("/api/player/auto-next/status")
+    async def auto_next_status(file_id: str = ""):
+        return auto_next.view(file_id)
 
-    @app.post("/api/storage/clear-cache")
-    async def storage_clear_cache(request: Request, body: dict = Body(default={})):
-        """Só caches regeneráveis (MP4 preparados e voz TTS). Nunca banco, progresso ou downloads."""
-        require_loopback(request)
-        targets = body.get("targets") or ["video", "tts"]
-        if not isinstance(targets, list) or not set(targets) <= {"video", "tts"}:
-            raise HTTPException(400, "targets inválido")
-        if "video" in targets:
-            await run_in_threadpool(jobs.clear)
-        if "tts" in targets:
-            await run_in_threadpool(tts.cache_clear)
-        return await asyncio.to_thread(maintenance.storage_stats, cfgmod.data_dir(), cfgmod.cache_dir())
+    @app.post("/api/player/auto-next/stall")
+    async def auto_next_stall(body: dict = Body(...)):
+        fid = str(body.get("file_id") or "")
+        get_file(fid)
+        return await auto_next.set_stall(fid, bool(body.get("stalled")))
 
-    @app.get("/api/update/check")
-    async def update_check():
-        return await maintenance.check_update(cfgmod.GITHUB_REPO, __version__, update_transport, update_cache)
+    @app.post("/api/player/auto-next/cancel")
+    async def auto_next_cancel(file_id: str = ""):
+        return await auto_next.cancel(file_id)
 
     # ------------------------------------------------------------ Modo Celular (Wi-Fi local)
     def pair_cookie(resp: Response) -> Response:
@@ -2042,6 +2191,10 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         ips = netmod.lan_ips()
         port = getattr(app.state, "port", None) or cfgmod.load_config().get("port") or cfgmod.HUB_PORT
         return f"http://{ips[0] if ips else '127.0.0.1'}:{port}/pair?token={pairing.load()['token']}"
+
+    def https_pair_url() -> str:
+        base = str(cfgmod.load_config().get("lan_https_url") or "").rstrip("/")
+        return f"{base}/pair?token={pairing.load()['token']}" if base else ""
 
     @app.get("/pair")
     async def pair_get(token: str = "", erro: str = ""):
@@ -2076,21 +2229,42 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                "firewall_cmd": f'netsh advfirewall firewall add rule name="Aiyori Hub" dir=in action=allow protocol=TCP localport={port}',
                "firewall_hint": f"Se o celular não abrir, libere a porta TCP {port} (rede privada) "
                                 "no Firewall do Windows e use a mesma rede Wi-Fi."}
+        out["https_url"] = cfg.get("lan_https_url") or ""
         if local:
             tok = pairing.load()["token"]
+            out["https_pair_url"] = https_pair_url()
             out.update(pair_url=pair_url() if ips else "", pin=pairing.load()["pin"],
                        lan_urls=[f"http://{ip}:{port}/pair?token={tok}" for ip in ips])
         return out
 
     @app.get("/api/network/qr")
-    async def network_qr():
-        svg = await run_in_threadpool(netmod.qr_svg, pair_url())
+    async def network_qr(mode: str = "lan"):
+        url = https_pair_url() if mode == "https" else pair_url()
+        if not url:
+            raise HTTPException(404, "endereço HTTPS não configurado")
+        svg = await run_in_threadpool(netmod.qr_svg, url)
         return Response(svg, media_type="image/svg+xml")
 
     @app.post("/api/network/rotate-token")
     async def network_rotate():
         pairing.rotate()
         return {"ok": True, "pin": pairing.load()["pin"]}
+
+    offline_routes.register(
+        app,
+        db=db,
+        offline=offline,
+        tq=tq,
+        get_file=get_file,
+        get_probe=get_probe,
+        sub_tracks=sub_tracks,
+        pick_tracks=pick_tracks,
+        load_track=load_track,
+        build_cues=build_cues,
+        own_engine=own_engine,
+        file_info=file_info,
+        range_response=range_response,
+    )
 
     @app.exception_handler(HTTPException)
     async def http_error(_req: Request, exc: HTTPException):
@@ -2136,15 +2310,8 @@ def range_response(path: Path, range_header: str | None) -> Response:
 
 def open_folder_native(path: Path) -> None:
     """Abre a pasta no gerenciador de arquivos do sistema (somente chamadas loopback)."""
-    if os.name == "nt":
-        if hasattr(os, "startfile"):
-            os.startfile(str(path))
-        else:
-            subprocess.Popen(["explorer", str(path)], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", str(path)])
-    else:
-        subprocess.Popen(["xdg-open", str(path)])
+    if not platform_os.open_folder(path):
+        raise OSError(f"não foi possível abrir a pasta: {path}")
 
 
 def _launch_browser(url: str, app_exe: str = "") -> None:
@@ -2152,8 +2319,7 @@ def _launch_browser(url: str, app_exe: str = "") -> None:
 
     if app_exe and Path(app_exe).is_file():
         try:
-            subprocess.Popen([app_exe, f"--app={url}"],
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            subprocess.Popen([app_exe, f"--app={url}"], **platform_os.subprocess_kwargs())
             return
         except OSError:
             pass
@@ -2169,11 +2335,26 @@ def main() -> None:
     cfg = cfgmod.load_config()
     ap = argparse.ArgumentParser(description="Aiyori Hub")
     ap.add_argument("--port", type=int, default=int(cfg.get("port") or cfgmod.HUB_PORT))
+    ap.add_argument("--host", default="")
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--browser-app", default="")
+    ap.add_argument("--sidecar", action="store_true", help="Executa em modo sidecar (Tauri v2)")
+    ap.add_argument("--parent-pid", type=int, default=None)
+    ap.add_argument("--log-file", default="")
     args = ap.parse_args()
+    if args.sidecar:
+        from . import sidecar
+
+        raise SystemExit(
+            sidecar.run_sidecar(
+                host=args.host or "127.0.0.1",
+                port=args.port,
+                parent_pid=args.parent_pid,
+                log_file=Path(args.log_file) if args.log_file else None,
+            )
+        )
     url = f"http://127.0.0.1:{args.port}/"
-    host = "0.0.0.0" if cfg.get("lan_enabled") else "127.0.0.1"
+    host = args.host or ("0.0.0.0" if cfg.get("lan_enabled") else "127.0.0.1")
     if host == "0.0.0.0":
         ips = netmod.lan_ips()
         print(f"[Aiyori Hub] Modo Celular ativo: http://{ips[0] if ips else '<IP da rede>'}:{args.port}/ "

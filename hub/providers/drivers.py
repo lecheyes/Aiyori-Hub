@@ -172,8 +172,23 @@ class TorznabDriver(BaseProvider):
             p["apikey"] = self.profile["apikey"]
         return p
 
-    async def search(self, query: str, episode: int | None = None) -> list[ProviderResult]:
-        params = self._params(t="search", q=query, cat=self.profile.get("categories") or "", limit="100")
+    async def search(self, query: str, episode: int | None = None, *, imdb_id: str | None = None,
+                     season: int | None = None, categories: str | None = None,
+                     search_type: str | None = None) -> list[ProviderResult]:
+        if imdb_id:
+            clean_imdb = str(imdb_id).strip().lstrip("t")
+            stype = search_type or "search"
+            extra = {"t": stype, "imdbid": clean_imdb,
+                     "cat": categories or self.profile.get("categories") or "", "limit": "100"}
+            if stype == "tvsearch":
+                if season is not None:
+                    extra["season"] = str(season)
+                if episode is not None:
+                    extra["ep"] = str(episode)
+            params = self._params(**extra)
+        else:
+            params = self._params(t="search", q=query, cat=categories or self.profile.get("categories") or "",
+                                  limit="100")
         resp = await self.fetch(self.profile["url"], params)
         out = parse_rss(resp.content, self.id, describe(resp))
         key = self.profile.get("apikey") or ""

@@ -32,15 +32,30 @@ Resolver = Callable[[str], Awaitable[tuple]]
 Finisher = Callable[[dict, list[Path], Callable[..., None]], Awaitable[dict]]
 
 
-def file_list(raw: list[dict]) -> list[dict]:
-    """Arquivos do aria2 → [{index, name, length, video, episode}] (sem caminho absoluto)."""
+EXTRA_RE = re.compile(r"(?i)\b(NC(OP|ED)\d*|OP\d*|ED\d*|creditless|preview|PV\d*|trailer|menu|extras?|specials|special(?=\s*(?:\d|[\]\)]|$))|bonus|SP\d*)\b")
+
+
+def _rel_parts(p: Path, root: str | None) -> tuple[str, ...]:
+    if root:
+        try:
+            return p.relative_to(root).parts
+        except ValueError:
+            pass
+    return (p.name,) if p.is_absolute() else p.parts
+
+
+def file_list(raw: list[dict], root: str | None = None) -> list[dict]:
+    """Arquivos do aria2 → [{index, name, length, video, episode, extra}] (sem caminho absoluto)."""
     out = []
     for f in raw or []:
         p = Path(str(f.get("path") or ""))
         if not p.name or p.name.startswith("[METADATA]"):
             continue
+        parts = _rel_parts(p, root)
+        check = (*parts[:-1], Path(parts[-1]).stem) if parts else ()
         out.append({"index": int(f.get("index") or 0), "name": p.name, "length": int(f.get("length") or 0),
-                    "video": p.suffix.lower() in VIDEO_EXT, "episode": parse_release(p.name).episode})
+                    "video": p.suffix.lower() in VIDEO_EXT, "episode": parse_release(p.name).episode,
+                    "extra": any(EXTRA_RE.search(part) for part in check)})
     return out
 
 
@@ -53,7 +68,8 @@ def source_key(uri: str) -> str:
     return uri
 
 
-def choose_files(files: list[dict], episode: int | None, mode: str = "auto") -> list[int] | None:
+def choose_files(files: list[dict], episode: int | None, mode: str = "auto",
+                 judge: Callable[[str], object] | None = None) -> list[int] | None:
     """Índices a baixar, ou None quando o usuário precisa escolher."""
     if not files:
         return None
@@ -62,20 +78,40 @@ def choose_files(files: list[dict], episode: int | None, mode: str = "auto") -> 
         return None
     if not videos:
         return [f["index"] for f in files]
-    if len(videos) == 1:
-        return [videos[0]["index"]]
-    if episode is not None:
-        hit = [f for f in videos if f["episode"] == episode]
-        return [hit[0]["index"]] if len(hit) == 1 else None
-    return [f["index"] for f in videos]
+    cands = [f for f in videos if not f.get("extra")] or videos
+    if len(cands) == 1:
+        return [cands[0]["index"]]
+    if episode is None:
+        return [f["index"] for f in cands]
+    eps = []
+    for f in cands:
+        ep = judge(f["name"]).episode if judge else None
+        eps.append(ep if ep is not None else f["episode"])
+    hit = [f for f, ep in zip(cands, eps) if ep == episode]
+    if len(hit) == 1:
+        return [hit[0]["index"]]
+    if hit:
+        return None
+    known = sorted((ep, f) for f, ep in zip(cands, eps) if ep is not None)
+    nums = [ep for ep, _ in known]
+    if len(known) == len(cands) and len(set(nums)) == len(nums) and nums[-1] - nums[0] == len(nums) - 1 \
+            and nums[0] > len(cands) \
+            and 1 <= episode <= len(cands):
+        return [known[episode - 1][1]["index"]]
+    return None
 
 
 class DownloadManager:
     def __init__(self, db, rpc: RpcProvider, finisher: Finisher, interval: float = 1.0,
-                 resolver: Resolver | None = None, alive: Callable[[], bool] | None = None):
+                 resolver: Resolver | None = None, alive: Callable[[], bool] | None = None,
+                 on_complete: Callable[[dict], Awaitable[None] | None] | None = None,
+                 judge_for: Callable[[int | None], Callable[[str], object] | None] | None = None):
         self.db = db
+        self.judge_for = judge_for
         self.alive = alive            # None = sem processo próprio (testes/RPC externo)
+        self.on_complete = on_complete
         self._fails: dict[str, int] = {}
+        self._options: dict[str, dict[str, str]] = {}
         self.resolver = resolver
         self._add_lock = asyncio.Lock()   # duplo clique não cria dois registros
         self.rpc = rpc
@@ -103,30 +139,41 @@ class DownloadManager:
 
     # ---- ações -------------------------------------------------------------------
     async def add(self, uri: str, *, title: str, anilist_id: int | None, episode: int | None,
-                  dest_dir: Path, mode: str = "auto") -> dict:
+                  dest_dir: Path, mode: str = "auto", tmdb_key: str | None = None,
+                  season_number: int | None = None, selected: list[int] | None = None,
+                  aria2_options: dict[str, str] | None = None) -> dict:
         """Enfileira; um release já na fila (ou com erro) reaproveita o mesmo registro (`reused`)."""
         async with self._add_lock:
             old = self._same_release(uri, episode)
             if old and old["status"] in (*ACTIVE, "paused", "choose"):
                 if old["episode_number"] not in (None, episode) and episode is not None:
                     raise ValueError("este pacote já está na fila para outro episódio; aguarde ou cancele-o")
+                if aria2_options:
+                    self._options[old["id"]] = {k: str(v) for k, v in aria2_options.items()}
                 return {**old, "reused": "active"}
             rpc = await self.rpc()
             dest_path = Path(dest_dir).resolve()
             dest_path.mkdir(parents=True, exist_ok=True)
             if old:
+                if aria2_options:
+                    self._options[old["id"]] = {k: str(v) for k, v in aria2_options.items()}
                 changed = {"episode_number": episode, "anilist_id": anilist_id, "mode": mode,
-                           "source_uri": uri, "dest_dir": str(dest_path)}
+                           "source_uri": uri, "dest_dir": str(dest_path),
+                           "tmdb_key": tmdb_key, "season_number": season_number}
                 if old["episode_number"] != episode:
                     changed["selected_files"] = []
                 self.db.dl_update(old["id"], **changed)
                 return {**await self._restart(old["id"], rpc), "reused": "retried"}
             row = self.db.dl_insert({"gid": None, "anilist_id": anilist_id, "episode_number": episode,
                                      "title": title, "source_uri": uri, "dest_dir": str(dest_path), "mode": mode,
-                                     "status": "metadata"})
+                                     "tmdb_key": tmdb_key, "season_number": season_number, "status": "metadata",
+                                     "selected_files": selected or []})
+            if aria2_options:
+                self._options[row["id"]] = {k: str(v) for k, v in aria2_options.items()}
             try:
                 row = await self._launch(row, rpc)
             except Aria2Error:
+                self._options.pop(row["id"], None)
                 self.db.dl_delete(row["id"])
                 raise
         self.ensure_loop()
@@ -161,7 +208,8 @@ class DownloadManager:
             dest_dir.mkdir(parents=True, exist_ok=True)
         except OSError as e:
             return self.db.dl_update(dl_id, status="error", error=f"pasta de downloads inválida: {e.strerror or e}")
-        options = {"dir": str(dest_dir), "check-integrity": "true"}
+        extra_opts = self._options.get(dl_id) or {}
+        options = {**extra_opts, "dir": str(dest_dir), "check-integrity": "true"}
         async with self._lock:   # o monitor não pode ver o GID pausado antes da seleção dos arquivos
             if kind == "torrent":
                 gid = await rpc.call("aria2.addTorrent", base64.b64encode(payload).decode(), [],
@@ -227,6 +275,36 @@ class DownloadManager:
                 raise ValueError("este download não está pausado nem interrompido")
         self.ensure_loop()
         return row
+
+    async def set_options(self, dl_id: str, options: dict[str, str]) -> bool:
+        """Atualiza opções dinâmicas no aria2 para o download (e persiste para reaplicar pós-metadados)."""
+        clean = {k: str(v) for k, v in (options or {}).items()}
+        if not clean:
+            return False
+        self._options.setdefault(dl_id, {}).update(clean)
+        row = self.db.dl_get(dl_id)
+        if not row or not row.get("gid") or row["status"] not in (*POLLED, "paused"):
+            return False
+        await (await self.rpc()).change_option(row["gid"], clean)
+        return True
+
+    async def pause_auto(self, dl_id: str) -> bool:
+        row = self.db.dl_get(dl_id)
+        if not row or not row.get("gid") or row["status"] not in POLLED:
+            return False
+        await (await self.rpc()).pause_gid(row["gid"])
+        self.db.dl_update(dl_id, status="paused", speed_bps=0, eta_seconds=None)
+        return True
+
+    async def resume_auto(self, dl_id: str) -> bool:
+        row = self.db.dl_get(dl_id)
+        if not row or not row.get("gid") or row["status"] not in (*POLLED, "paused"):
+            return False
+        await (await self.rpc()).unpause(row["gid"])
+        st = "downloading" if row["files"] or not row["source_uri"].startswith("magnet:") else "metadata"
+        self.db.dl_update(dl_id, status=st, error=None)
+        self.ensure_loop()
+        return True
 
     async def cancel(self, dl_id: str) -> dict:
         row = self._row(dl_id)
@@ -403,10 +481,11 @@ class DownloadManager:
             self.db.dl_update(row["id"], speed_bps=0)
 
     async def _on_metadata(self, rpc: Aria2RPC, row: dict, gid: str) -> None:
-        files = file_list(await rpc.get_files(gid))
+        files = file_list(await rpc.get_files(gid), row.get("dest_dir"))
         self.db.dl_update(row["id"], gid=gid, files=files, status="downloading", progress=0)
         prev = [i for i in (row["selected_files"] or []) if i in {f["index"] for f in files}]
-        pick = prev or choose_files(files, row["episode_number"], row["mode"] or "auto")
+        judge = self.judge_for(row.get("anilist_id")) if self.judge_for else None
+        pick = prev or choose_files(files, row["episode_number"], row["mode"] or "auto", judge)
         if pick is None:
             self.db.dl_update(row["id"], status="choose", speed_bps=0)
             return
@@ -414,7 +493,8 @@ class DownloadManager:
 
     async def _start_selected(self, row: dict, gid: str, pick: list[int]) -> None:
         rpc = await self.rpc()
-        options = {"select-file": ",".join(map(str, pick)), "bt-remove-unselected-file": "true"}
+        extra_opts = self._options.get(row["id"]) or {}
+        options = {**extra_opts, "select-file": ",".join(map(str, pick)), "bt-remove-unselected-file": "true"}
         try:
             renamed = short_names(await rpc.get_files(gid), pick, row["dest_dir"])
         except ValueError as e:
@@ -444,6 +524,14 @@ class DownloadManager:
             log.exception("pós-processamento falhou")
             fields = {"status": "error", "error": f"pós-processamento falhou: {e}"}
         self.db.dl_update(dl_id, **fields)
+        self._options.pop(dl_id, None)
+        if self.on_complete:
+            try:
+                res = self.on_complete(self.db.dl_get(dl_id))
+                if asyncio.iscoroutine(res):
+                    await res
+            except Exception:  # noqa: BLE001 — callback pós-conclusão nunca derruba a fila
+                log.warning("callback on_complete falhou", exc_info=True)
 
     async def wait_idle(self, timeout: float = 30.0) -> None:
         """Para os testes: espera o laço e o pós-processamento terminarem."""

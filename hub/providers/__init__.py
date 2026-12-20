@@ -1,4 +1,4 @@
-"""Provedores de busca de episódios.
+"""Provedores de busca (Fase 2).
 
 O código só traz drivers genéricos de protocolo (`json_feed`, `rss_xml`, `torznab`, em
 `drivers.py`). Os provedores reais são perfis JSON do usuário em `data/providers/*.json`
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from .base import BaseProvider, ProviderError, ProviderResult
 
-SearchProvider = BaseProvider      # alias de compatibilidade
+SearchProvider = BaseProvider      # nome antigo da interface (Fase 1)
 
 
 _REGISTRY: dict[str, SearchProvider] = {}

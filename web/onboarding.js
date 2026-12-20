@@ -9,11 +9,21 @@
   let cfg = null;
   let voiceCatalog = null;
   let extPlayers = null;
+  let envDiag = null;
+  let aiTestState = null;
   let step = 0;
   let busy = false;
 
   const hub = () => window.AiyoriHub;
   const h = (...a) => window.AiyoriHub.h(...a);
+
+  function statusSvg(ok) {
+    const svg = hub().svgIcon(ok
+      ? [['circle', { cx: '12', cy: '12', r: '9' }], ['path', { d: 'm8.5 12.5 2.4 2.4 4.8-5.4' }]]
+      : [['circle', { cx: '12', cy: '12', r: '9' }], ['path', { d: 'M12 8v5M12 16.5h.01' }]]);
+    svg.setAttribute('class', 'ico-svg ob-diag-ico');
+    return svg;
+  }
 
   /** Grupo de cards de escolha única, ligado a draft[key]. */
   function cards(legend, key, options, after) {
@@ -108,6 +118,91 @@
     return [modeCards, playerPicker, pathField];
   }
 
+  function diagBlock() {
+    const media = envDiag && envDiag.media ? envDiag.media : null;
+    const aria = envDiag && envDiag.aria2 ? envDiag.aria2 : null;
+    const row = (id, title, ok, detail) => h('div', { class: `ob-diag-row ${ok === null ? 'wait' : (ok ? 'ok' : 'warn')}`, id },
+      statusSvg(ok !== false),
+      h('span', { class: 'ob-diag-txt' },
+        h('b', { text: title }),
+        h('small', { text: detail })));
+
+    const ffDetail = !media ? T('ob.diag_checking')
+      : (media.ffmpeg ? (media.encoder_label ? T('ob.diag_ffmpeg_ok', { enc: media.encoder_label }) : T('ob.diag_ffmpeg_ok_plain'))
+        : T('ob.diag_ffmpeg_miss'));
+    const ariaDetail = !aria ? T('ob.diag_checking')
+      : (aria.available ? T('ob.diag_aria2_ok') : T('ob.diag_aria2_miss'));
+
+    const essential = h('div', { class: 'ob-diag-box', id: 'ob-diag-essential' },
+      h('span', { class: 'ob-legend', text: T('ob.diag_essential') }),
+      row('ob-diag-ffmpeg', T('ob.diag_ffmpeg'), media ? !!media.ffmpeg : null, ffDetail),
+      row('ob-diag-aria2', T('ob.diag_aria2'), aria ? !!aria.available : null, ariaDetail));
+
+    const providers = (cfg && cfg.llm && cfg.llm.providers) || [
+      { id: 'gemini', label: 'Gemini', has_api_key: false },
+      { id: 'groq', label: 'Groq', has_api_key: false },
+    ];
+    const curProv = providers.find((p) => p.id === draft.llm_provider) || providers[0];
+    const keyInput = h('input', {
+      type: 'password', id: 'ob-ai-key', autocomplete: 'off', spellcheck: 'false',
+      placeholder: curProv && curProv.has_api_key ? T('ob.diag_key_saved') : T('ob.diag_key_ph'),
+      value: draft.llm_key,
+      oninput: (e) => { draft.llm_key = e.target.value; },
+    });
+    const testBtn = h('button', {
+      type: 'button', class: 'btn ghost', id: 'ob-ai-test',
+      text: aiTestState && aiTestState.busy ? T('ob.diag_testing') : T('ob.diag_test'),
+      disabled: !!(aiTestState && aiTestState.busy),
+      onclick: async () => {
+        const key = draft.llm_key.trim();
+        if (!key && !(curProv && curProv.has_api_key)) {
+          aiTestState = { ok: false, text: T('ob.diag_test_empty') };
+          render();
+          return;
+        }
+        aiTestState = { busy: true, text: T('ob.diag_testing') };
+        render();
+        try {
+          const patch = { provider: draft.llm_provider };
+          if (key) patch.api_key = key;
+          await hub().api('/api/config', { method: 'POST', body: { llm: patch } });
+          cfg = await window.AiyoriPrefs.load(true);
+          const r = await hub().api('/api/engine/test', { method: 'POST' });
+          aiTestState = r.ok
+            ? { ok: true, text: T('ob.diag_test_ok', { label: r.label, ms: r.latency_ms }) }
+            : { ok: false, text: r.error || T('a.error') };
+        } catch (e) {
+          aiTestState = { ok: false, text: e.message };
+        }
+        render();
+      },
+    });
+    const provSel = h('select', { id: 'ob-ai-provider', onchange: (e) => { draft.llm_provider = e.target.value; aiTestState = null; render(); } },
+      providers.map((p) => h('option', { value: p.id, text: p.label })));
+    provSel.value = draft.llm_provider;
+
+    const aiInner = [
+      h('p', { class: 'muted ob-hint', text: T('ob.diag_opt_note') }),
+      h('div', { class: 'ob-row' },
+        h('label', { class: 'ob-field' }, h('span', { class: 'ob-legend', text: T('ob.diag_provider') }), provSel),
+        h('label', { class: 'ob-field' }, h('span', { class: 'ob-legend', text: T('ob.diag_key') }), keyInput)),
+      h('div', { class: 'ob-diag-actions' },
+        testBtn,
+        aiTestState && aiTestState.text
+          ? h('small', { id: 'ob-ai-result', class: aiTestState.busy ? 'muted' : (aiTestState.ok ? 'ob-ok' : 'ob-bad'), text: aiTestState.text })
+          : null),
+    ];
+
+    const optional = draft.student_mode
+      ? h('div', { class: 'ob-diag-box ob-diag-opt', id: 'ob-diag-optional' },
+          h('span', { class: 'ob-legend', text: T('ob.diag_optional') }), ...aiInner)
+      : h('details', { class: 'ob-diag-box ob-diag-opt ob-details', id: 'ob-diag-optional' },
+          h('summary', { class: 'ob-summary', text: T('ob.diag_opt_toggle') }),
+          h('div', { class: 'ob-details-body' }, ...aiInner));
+
+    return [essential, optional];
+  }
+
   const STEPS = [
     { title: () => T('ob.s1_title'), body: () => [
       cards(T('ob.mode'), 'student_mode', [[false, T('ob.watch'), T('ob.watch_d')], [true, T('ob.study'), T('ob.study_d')]],
@@ -115,6 +210,13 @@
       ...playbackBlock()] },
     { title: () => T('ob.s2_title'), body: () => {
       const langs = Object.entries(hub().LANGS);
+      if (!draft.student_mode) {
+        return [
+          h('p', { class: 'muted ob-hint', text: T('ob.s2_watch_hint') }),
+          select('target', T('ob.native'), langs),
+          cards(T('ob.audio'), 'audio_pref', [['original', T('ob.audio_orig'), T('ob.audio_orig_d')], ['dub', T('ob.audio_dub'), T('ob.audio_dub_d')]]),
+          cards(T('ob.display'), 'sub_display', [['single', T('ob.single'), T('ob.single_d')], ['dual', T('ob.dual'), T('ob.dual_d')]])];
+      }
       return [
         h('p', { class: 'muted ob-hint', text: T('ob.s2_hint') }),
         h('div', { class: 'ob-row' }, select('target', T('ob.native'), langs),
@@ -123,6 +225,7 @@
         cards(T('ob.audio'), 'audio_pref', [['original', T('ob.audio_orig'), T('ob.audio_orig_d')], ['dub', T('ob.audio_dub'), T('ob.audio_dub_d')]]),
         cards(T('ob.display'), 'sub_display', [['single', T('ob.single'), T('ob.single_d')], ['dual', T('ob.dual'), T('ob.dual_d')]])];
     } },
+    { title: () => T('ob.s_env_title'), body: () => diagBlock() },
     { title: () => T('ob.s3_title'), body: () => {
       const input = h('input', { type: 'text', 'data-pick': 'folder', placeholder: 'D:\\Animes', value: draft.folder, spellcheck: 'false',
         oninput: (e) => { draft.folder = e.target.value; } });
@@ -131,13 +234,12 @@
         cards(T('ob.sources'), 'sources', [['local', T('ob.local'), T('ob.local_d')], ['online', T('ob.online'), T('ob.online_d')], ['both', T('ob.both'), T('ob.both_d')]]),
         draft.sources !== 'online' ? h('label', { class: 'ob-field' }, h('span', { class: 'ob-legend', text: T('ob.folder') }), input,
           h('small', { class: 'muted', text: paths.length ? T('ob.in_library', { paths: paths.join(' · ') }) : T('ob.full_path') })) : null,
-        draft.sources !== 'local' ? h('p', { class: 'muted', text: T('ob.providers_note') }) : null];
+        draft.sources !== 'local' ? h('p', { class: 'muted', text: T('ob.providers_note') }) : null,
+        toggle('auto_play', T('menu.autoplay'), T('ob.autoplay_d')),
+        toggle('auto_next', T('menu.autonext'), T('ob.autonext_d')),
+        cards(T('ob.skip_title'), 'skip_mode', onOff()),
+        cards(T('menu.visual'), 'visual_profile', [['original', T('menu.vp_original')], ['sharp', T('menu.vp_sharp')], ['vivid', T('menu.vp_vivid')], ['soft', T('menu.vp_soft')]])];
     } },
-    { title: () => T('ob.s4_title'), body: () => [
-      toggle('auto_play', T('menu.autoplay'), T('ob.autoplay_d')),
-      toggle('auto_next', T('menu.autonext'), T('ob.autonext_d')),
-      cards(T('ob.skip_title'), 'skip_mode', onOff()),
-      cards(T('menu.visual'), 'visual_profile', [['original', T('menu.vp_original')], ['sharp', T('menu.vp_sharp')], ['vivid', T('menu.vp_vivid')], ['soft', T('menu.vp_soft')]])] },
     { title: () => T('ob.s5_title'), body: () => [
       cards(T('theme.label'), 'theme', themeCards(), (id) => window.AiyoriPrefs.applyTheme(id)),
       cards(T('ob.accent'), 'accent', accentCards(), (id) => window.AiyoriPrefs.applyAccent(id)),
@@ -179,7 +281,7 @@
   const badFolder = () => draft.sources !== 'online' && draft.folder.trim() && !ABSOLUTE.test(draft.folder.trim());
 
   function next() {
-    if (step === 2 && badFolder()) { fail(T('ob.bad_folder')); return; }
+    if (step === 3 && badFolder()) { fail(T('ob.bad_folder')); return; }
     if (step < STEPS.length - 1) { step++; render(); } else finish();
   }
 
@@ -209,12 +311,14 @@
     const player = {};
     for (const k of ['student_mode', 'sub_display', 'audio_pref', 'auto_play', 'auto_next', 'skip_mode', 'visual_profile']) player[k] = draft[k];
     const lanChanged = draft.lan !== !!cfg.lan_enabled;
+    const llmPatch = draft.llm_key.trim() ? { llm: { provider: draft.llm_provider, api_key: draft.llm_key.trim() } } : {};
     const ok = await save({ onboardingCompleted: true, ui_language: window.AiyoriI18n.lang, player,
       appearance: { accent: draft.accent, theme: draft.theme },
       playback_mode: draft.playback_mode, external_player: draft.external_player,
       external_player_path: (draft.external_player_path || '').trim(),
       translation: { target: draft.target, source: draft.source }, lan_enabled: draft.lan,
       tts: { engine: draft.tts_engine, voices: draft.tts_voices },
+      ...llmPatch,
       ...(added ? { library: { paths: [...paths, folder] } } : {}) });
     if (!ok) return;
     const online = draft.sources !== 'local';
@@ -235,10 +339,24 @@
       playback_mode: cfg.playback_mode || 'web', external_player: cfg.external_player || 'mpv',
       external_player_path: cfg.external_player_path || '',
       target: cfg.translation.target, source: cfg.translation.source, lan: !!cfg.lan_enabled, sources: 'local', folder: '',
-      tts_engine: tts.engine === 'kokoro' ? 'kokoro' : 'edge', tts_voices: { ...(tts.voices || {}) }, voice_lang: 'en' };
+      tts_engine: tts.engine === 'kokoro' ? 'kokoro' : 'edge', tts_voices: { ...(tts.voices || {}) }, voice_lang: 'en',
+      llm_provider: (cfg.llm && cfg.llm.provider) || 'gemini', llm_key: '' };
+    envDiag = null;
+    aiTestState = null;
     step = 0;
     hub().api('/api/tts/voices').then((d) => { voiceCatalog = d.catalog || null; if (dlg && step === 1) render(); }).catch(() => {});
     hub().api('/api/player/external/detect').then((d) => { extPlayers = d.players || {}; if (dlg && step === 0) render(); }).catch(() => { extPlayers = {}; });
+    Promise.all([
+      hub().api('/api/status?probe=1').catch(() => null),
+      hub().api('/api/downloaders').catch(() => null),
+    ]).then(([st, dls]) => {
+      const list = (dls && dls.downloaders) || (st && st.downloaders) || [];
+      envDiag = {
+        media: (st && st.media) || { ffmpeg: false, encoder: '', encoder_label: '' },
+        aria2: list.find((x) => x.id === 'aria2') || { available: false },
+      };
+      if (dlg && step === 2) render();
+    });
     dlg = h('dialog', { id: 'onboarding', class: 'ob-dialog', 'aria-labelledby': 'ob-title' });
     const own = dlg;
     own.addEventListener('cancel', (e) => { e.preventDefault(); skip(); });     // Esc = Pular

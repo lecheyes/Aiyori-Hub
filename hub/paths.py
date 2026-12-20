@@ -5,6 +5,8 @@ import os
 import sys
 from pathlib import Path
 
+from . import platform_os
+
 
 def is_frozen() -> bool:
     """True quando rodando a partir de um executável empacotado (PyInstaller)."""
@@ -26,6 +28,9 @@ def exe_dir() -> Path:
 
 
 def web_dir() -> Path:
+    for candidate in (bundle_root() / "web", exe_dir() / "web"):
+        if candidate.is_dir():
+            return candidate
     return bundle_root() / "web"
 
 
@@ -43,7 +48,14 @@ def user_data_dir() -> Path:
     if env:
         d = Path(env)
     elif is_frozen():
-        base = Path(os.environ.get("LOCALAPPDATA") or Path.home())
+        if os.environ.get("LOCALAPPDATA"):
+            base = Path(os.environ["LOCALAPPDATA"])
+        elif platform_os.is_macos():
+            base = Path.home() / "Library" / "Application Support"
+        elif platform_os.is_linux():
+            base = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+        else:
+            base = Path.home()
         d = base / "AiyoriHub" / "data"
     else:
         d = Path(__file__).resolve().parent.parent / "data"

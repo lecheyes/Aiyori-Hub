@@ -5,13 +5,37 @@
   const T = (key, params) => window.t(key, params);
   const $ = (id) => document.getElementById(id);
   // cues = linha original; aux = trilha de tradução independente (embutida/pronta/upload), com tempos próprios
-  const S = { file: null, info: null, cues: [], cur: -1, aux: [], acur: -1, auxInfo: null, track: '', mediaId: null,
-    student: true, invert: true, display: 'dual', forcePlay: false, swallow: false, saveTimer: 0, openReq: 0, skipped: new Set(), skipTo: 0, onMeta: null,
+  const S = { file: null, info: null, cues: [], cur: -1, aux: [], acur: -1, auxInfo: null, track: '', lastTrack: '', mediaId: null,
+    student: true, invert: true, display: 'dual', subOff: false, forcePlay: false, swallow: false, saveTimer: 0, openReq: 0, skipped: new Set(), skipTo: 0, onMeta: null,
     wantPlay: true, idleTimer: 0, prepTimer: 0, prepReq: 0, audio: null, src: 'en', target: 'pt-BR', title: '', cueReq: 0,
-    vocabMap: new Map(), preprepared: false, shadowing: false, shadowDelay: 'auto', shadowTimer: 0, shadowWaitCue: -1 };
-  const sourceLabel = (src) => (['embedded', 'external', 'upload', 'ai'].includes(src) ? T(`cc.${src}`) : '');
+    vocabMap: new Map(), prewarmed: false, pw: null, shadowing: false, shadowDelay: 'auto', shadowTimer: 0, shadowWaitCue: -1,
+    autoNextTriggered: false, autoNextTimer: 0, autoNext: null, autoNextNotified: false, autoNextToastTimer: 0, stallTimer: 0, stallRecoverTimer: 0, stalledSent: false,
+    cueLoading: false, cueSeekPending: false, discordSeekTimer: 0 };
   const LS_VOL = 'aiyori-hub-volume';
+  const AUDIO_LS = 'aiyori-hub-audio';
   const ISO = { jpn: 'ja', eng: 'en', por: 'pt', spa: 'es', fre: 'fr', fra: 'fr', ger: 'de', deu: 'de', ita: 'it', kor: 'ko', chi: 'zh', zho: 'zh', rus: 'ru' };
+
+  function readAudioMap() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(AUDIO_LS) || '{}');
+      return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    } catch { return {}; }
+  }
+  function savedLocalAudio(fileId) {
+    const v = readAudioMap()[fileId];
+    return typeof v === 'number' && Number.isFinite(v) ? v : null;
+  }
+  function saveLocalAudio(fileId, index) {
+    if (!fileId) return;
+    try {
+      const map = readAudioMap();
+      delete map[fileId];
+      map[fileId] = index;
+      const keys = Object.keys(map);
+      if (keys.length > 200) keys.slice(0, keys.length - 200).forEach((k) => { delete map[k]; });
+      localStorage.setItem(AUDIO_LS, JSON.stringify(map));
+    } catch { /* localStorage indisponível */ }
+  }
 
   const { api, h, toast, title } = window.AiyoriHub;
   const look = window.AiyoriLook;
@@ -22,46 +46,34 @@
   // tempo na legenda = tempo do vídeo − sincronia (positiva atrasa a legenda)
   const cueTime = () => v().currentTime - look.offset();
   const videoTime = (t) => Math.max(0, t + look.offset());
+  // celular/tela pequena: explicação, Aa e Legendas viram bottom sheets dentro de #player (vale em tela cheia e paisagem)
+  const sheetMode = () => window.matchMedia('(max-width: 767px), (max-height: 540px)').matches;
 
-  function syncVocabMap(items) {
-    S.vocabMap = new Map();
-    for (const it of (items || [])) {
-      const k = String(it.termo || '').trim().toLowerCase();
-      if (!k) continue;
-      const days = Number((it.srs && it.srs.interval_days) || 0);
-      const lvl = days >= 14 ? 'mastered' : 'learning';
-      if (S.vocabMap.get(k) !== 'mastered') S.vocabMap.set(k, lvl);
-    }
-  }
+  let study = null;
+  const subs = window.AiyoriPlayerSubs.create({
+    S, $, T, v, api, h, put: window.AiyoriHub.put, toast, look, menu, prefs, LANGS: window.AiyoriHub.LANGS,
+    cueTime, note, wake, closeQueue,
+    trackName: (s) => trackName(s),
+    audioOptions: () => audioOptions(),
+    setSubOff,
+    onToggleShadowing: () => study.toggleShadowing(),
+    onTick: () => tick(),
+  });
+  study = window.AiyoriPlayerStudy.create({
+    S, $, T, v, api, h, toast, cueTime, videoTime, subs, sheetMode,
+  });
 
-  function clearShadowTimer() {
-    if (S.shadowTimer) { clearTimeout(S.shadowTimer); S.shadowTimer = 0; }
-    updateShadowBadge(false);
-  }
-
-  function updateShadowBadge(waiting = false) {
-    const el = $('pl-shadow');
-    if (!el) return;
-    el.hidden = !S.shadowing;
-    el.classList.toggle('waiting', !!waiting);
-    el.textContent = !S.shadowing ? '' : (waiting ? T('sh.repeat_now') : T('sh.active'));
-  }
-
-  function toggleShadowing() {
-    S.shadowing = !S.shadowing;
-    S.shadowWaitCue = -1;
-    if (!S.shadowing) clearShadowTimer();
-    else updateShadowBadge(false);
-    toast(S.shadowing ? T('sh.enabled_toast') : T('sh.disabled_toast'));
-    if (ccOpen()) renderCc();
-  }
+  const { loadCues, stopCueChain, refreshCues, cueAt, renderCue, syncChanged, ccOpen, updateCcButton, renderCc, openCc, closeCc, toggleCc, uploadSub } = subs;
+  const { syncVocabMap, clearShadowTimer, toggleShadowing, checkShadowing, explain, place, hidePop, saveVocab, jump, repeat } = study;
 
   // ---------- abrir / fechar ----------
   async function open(fileId) {
     const req = ++S.openReq;
+    stopCueChain();
     S.file = fileId; S.info = null; S.cues = []; S.cur = -1; S.audio = null;
-    S.aux = []; S.acur = -1; S.auxInfo = null; S.track = ''; S.mediaId = null; S.skipped = new Set();
-    S.preprepared = false; S.shadowWaitCue = -1; clearShadowTimer();
+    S.aux = []; S.acur = -1; S.auxInfo = null; S.track = ''; S.lastTrack = ''; S.mediaId = null; S.skipped = new Set();
+    S.prewarmed = false; dropPrewarm(); S.shadowWaitCue = -1; clearShadowTimer();
+    S.autoNextTriggered = false; dropAutoNext();
     api('/api/vocab').then((d) => { if (req === S.openReq) { syncVocabMap(d.items); renderCue(); } }).catch(() => {});
     look.bindFile(fileId); updateCcButton();
     $('player').hidden = false;
@@ -82,17 +94,28 @@
     S.mediaId = f.media_id || null;
     S.target = S.info.target || 'pt-BR';
     $('pl-title').textContent = S.title;
-    $('pl-ep').textContent = f.episode != null ? T('p.episode', { n: f.episode }) : f.name;
+    S.cinema = S.info.cinema ? fileId : null;
+    $('pl-keep').hidden = !S.cinema; $('pl-keep').disabled = false;
+    $('pl-ep').textContent = f.episode != null ? T('p.episode', { n: f.episode }) : (S.info.origin ? '' : f.name);
     episodeTitle(req, f);
-    S.audio = preferredAudio();
+    const list = (S.info && S.info.audio) || [];
+    const valid = (idx) => idx != null && list.some((a) => a.index === idx);
+    const chosen = valid(S.info.saved_audio) ? S.info.saved_audio
+      : (valid(savedLocalAudio(fileId)) ? savedLocalAudio(fileId) : preferredAudio());
+    const defA = list.length ? defaultAudio() : null;
+    S.audio = (chosen != null && defA && chosen === defA.index) ? null : (chosen != null ? chosen : null);
     bar.setChapters(S.info.chapters, S.info.duration);
     syncEpisodeButtons(); menu.refresh();
-    await startVideo(f.position > 5 && (!f.duration || f.position / f.duration < 0.95) ? f.position : 0);
+    S.startPos = f.position > 5 && (!f.duration || f.position / f.duration < 0.95) ? f.position : 0;
+    await startVideo(S.startPos);
     if (req !== S.openReq) return;
-    const def = S.info.subtitles.find((s) => s.text && s.key === S.info.original)
-      || S.info.subtitles.find((s) => s.text && s.default) || S.info.subtitles.find((s) => s.text);
-    if (def) loadCues(def.key);
-    else note(T('p.no_text_sub'));
+    sendDiscordPresence('switch');
+    const def = defaultSubTrack();
+    if (def) {
+      S.lastTrack = def.key;
+      if (S.subOff) { S.track = def.key; renderCue(); updateCcButton(); }
+      else loadCues(def.key);
+    } else note(T('p.no_text_sub'));
   }
 
   /** Título do episódio vem do AniList/AniZip; nunca atrasa a abertura. */
@@ -110,15 +133,91 @@
     saveProgress();
     clearShadowTimer();
     S.prepReq++; S.openReq++; S.cueReq++;
+    stopCueChain();
     stopHls();
+    stopCinema();
     clearTimeout(S.prepTimer); clearInterval(S.saveTimer);
+    clearTimeout(S.discordSeekTimer); S.discordSeekTimer = 0;
+    clearAutoNextTimers(); dropAutoNext();
     if (window.AiyoriTTS) window.AiyoriTTS.stop();
+    S.file = null; S.info = null;
     const vid = v(); dropMeta(); vid.pause(); vid.removeAttribute('src'); vid.load();
     hidePop(); $('pl-helpbox').hidden = true; look.closePanel(); closeCc(); menu.close(); closeQueue();
-    bar.destroy(); S.file = null;
+    bar.destroy();
   }
 
+  function discordPayload(event) {
+    if (!S.file || !S.info) return null;
+    const f = S.info.file || {};
+    const o = S.info.origin || null;
+    const m = S.info.media || null;
+    const isCinema = Boolean(S.cinema || o);
+    const kind = o ? (o.type === 'series' ? 'series' : 'movie') : (isCinema ? 'movie' : 'anime');
+    const vid = v();
+    const duration = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : (S.info.duration || f.duration || 0);
+    const position = Number.isFinite(vid.currentTime) ? vid.currentTime : 0;
+    const paused = event === 'pause' ? true : (event === 'play' ? false : Boolean(vid.paused));
+    return {
+      kind,
+      is_cinema: isCinema,
+      title: S.title || (o && o.title) || f.title || f.name || '',
+      year: o ? (o.year ?? null) : null,
+      season: o ? (o.season ?? null) : (f.season ?? null),
+      episode: o ? (o.episode ?? null) : (f.episode ?? null),
+      episode_title: (($('pl-sub') && $('pl-sub').textContent) || '').trim(),
+      poster_url: (o && o.poster) || (m && m.cover) || '',
+      position,
+      duration,
+      paused,
+      event,
+    };
+  }
+
+  function sendDiscordPresence(event) {
+    const body = discordPayload(event);
+    if (!body) return;
+    if (S.discordSeekTimer) { clearTimeout(S.discordSeekTimer); S.discordSeekTimer = 0; }
+    if (event === 'seek') {
+      S.discordSeekTimer = setTimeout(() => {
+        S.discordSeekTimer = 0;
+        const latest = discordPayload('seek');
+        if (latest) api('/api/discord/presence', { method: 'POST', body: latest }).catch(() => {});
+      }, 3000);
+      return;
+    }
+    api('/api/discord/presence', { method: 'POST', body }).catch(() => {});
+  }
+
+  function clearDiscordPresence(useBeacon = false) {
+    if (S.discordSeekTimer) { clearTimeout(S.discordSeekTimer); S.discordSeekTimer = 0; }
+    if (useBeacon && navigator.sendBeacon) {
+      navigator.sendBeacon('/api/discord/clear', new Blob(['{}'], { type: 'application/json' }));
+      return;
+    }
+    api('/api/discord/clear', { method: 'POST', keepalive: true }).catch(() => {});
+  }
+
+  /** Fim da sessão de streaming: o servidor para o torrent/proxy e apaga os temporários. */
+  function stopCinema() {
+    const sid = S.cinema; S.cinema = null;
+    $('pl-keep').hidden = true;
+    // encerra só depois do último progresso: sem a sessão, o servidor recusaria a posição final
+    if (sid) Promise.resolve(S.saving).then(() => api(`/api/cinema/play/${sid}/stop`, { method: 'POST', keepalive: true })).catch(() => {});
+  }
+  window.addEventListener('pagehide', () => {
+    if (S.cinema && navigator.sendBeacon) navigator.sendBeacon(`/api/cinema/play/${S.cinema}/stop`);
+    if (S.file) clearDiscordPresence(true);
+  });
+  $('pl-keep').addEventListener('click', async () => {
+    if (!S.cinema) return;
+    $('pl-keep').disabled = true;
+    try { await api(`/api/cinema/play/${S.cinema}/keep`, { method: 'POST' }); toast(T('movies.keep_ok'), 'ok'); }
+    catch (e) { toast(e.message, 'bad'); $('pl-keep').disabled = false; }
+  });
+
   function close() {
+    cancelPrewarm();
+    clearDiscordPresence(false);
     unload();
     if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -132,6 +231,7 @@
     const mediaId = S.mediaId;
     const before = location.hash;
     close();
+    if (before.startsWith('#/movies')) return;   // o player abriu sobre a página do título
     if (mediaId) { if (before !== `#/media/${mediaId}`) location.hash = `#/media/${mediaId}`; return; }
     if (history.length > 1) history.back(); else location.hash = '#/';
   }
@@ -140,9 +240,20 @@
   const KIND_SFX = { sidecar: 'cc.sfx_external', upload: 'cc.sfx_upload', external: 'cc.sfx_ready' };
   /** Nome da faixa de legenda: o servidor manda só o nome; o sufixo (externa/upload/pronta) é traduzido aqui. */
   const trackName = (s) => `${s.label || T('cc.track_n', { n: parseInt(String(s.key).slice(1), 10) || 0 })}${KIND_SFX[s.kind] ? ` (${T(KIND_SFX[s.kind])})` : ''}`;
-  const trackOptions = () => ((S.info && S.info.subtitles) || []).map((s) =>
-    [s.key, `${trackName(s)}${s.lang ? ` [${s.lang}]` : ''}${s.text ? '' : ` (${T('cc.image')})`}`, !s.text]);
-  const audioOptions = () => ((S.info && S.info.audio) || []).map((x) => [x.index, `${x.label}${x.lang ? ` [${x.lang}]` : ''}`]);
+  const defaultSubTrack = () => {
+    const subs = (S.info && S.info.subtitles) || [];
+    return subs.find((s) => s.text && s.key === S.info.original)
+      || subs.find((s) => s.text && s.default) || subs.find((s) => s.text) || null;
+  };
+  const trackMeta = (s) => [s.lang || s.code, s.codec ? String(s.codec).toUpperCase() : ''].filter(Boolean).join(' · ');
+  const trackOptions = () => ((S.info && S.info.subtitles) || []).map((s) => {
+    const meta = trackMeta(s);
+    return [s.key, `${trackName(s)}${meta ? ` [${meta}]` : ''}${s.text ? '' : ` (${T('cc.image')})`}`, !s.text];
+  });
+  const audioOptions = () => ((S.info && S.info.audio) || []).map((x) => {
+    const meta = [x.lang, x.codec ? String(x.codec).toUpperCase() : '', x.channels || ''].filter(Boolean).join(' · ');
+    return [x.index, `${x.label}${meta ? ` [${meta}]` : ''}`];
+  });
   const defaultAudio = () => S.info.audio.find((x) => x.default) || S.info.audio[0];
   const currentAudio = () => (S.audio != null ? S.audio : S.info && defaultAudio() ? defaultAudio().index : null);
 
@@ -160,14 +271,30 @@
     return hit ? hit.index : null;
   }
 
+  function setSubOff(off, showNote = false) {
+    const next = !!off;
+    prefs.set({ sub_off: next });
+    if (showNote) note(next ? T('p.subs_off') : T('p.subs_on'), 1200);
+  }
+
   function setTrack(key) {
-    if (key) api(`/api/files/${S.file}/subtitles/select`, { method: 'POST', body: { original: key } }).catch((e) => toast(T('p.track_unsaved', { err: e.message }), 'bad'));
+    if (!key) { setSubOff(true); return; }
+    S.lastTrack = key;
+    if (S.subOff) prefs.set({ sub_off: false });
+    api(`/api/files/${S.file}/subtitles/select`, { method: 'POST', body: { original: key } }).catch((e) => toast(T('p.track_unsaved', { err: e.message }), 'bad'));
     loadCues(key);
   }
 
   function setAudio(index) {
+    if (index === currentAudio()) return;
     const at = v().currentTime; S.wantPlay = !v().paused;
     S.audio = defaultAudio() && index === defaultAudio().index ? null : index;
+    saveLocalAudio(S.file, index);
+    api(`/api/files/${S.file}/audio`, { method: 'POST', body: { audio: index } }).catch(() => {});
+    const found = audioOptions().find(([k]) => k === index);
+    note(T('p.audio_switched', { name: found ? found[1] : String(index) }), 1800);
+    menu.refresh();
+    if (ccOpen()) renderCc();
     startVideo(at);
   }
 
@@ -184,7 +311,189 @@
     $('pl-nextep').disabled = !neighbor(1);
     $('pl-queuebtn').disabled = queue().length < 2;
   }
-  function switchTo(entry) { if (!entry || entry.id === S.file) return; unload(); open(entry.id); }
+  function switchTo(entry) {
+    if (!entry || entry.id === S.file) return;
+    if (S.pw && S.pw.id !== entry.id) cancelPrewarm();   // indo para o próprio próximo: aproveita o job
+    unload(); open(entry.id);
+  }
+
+  // ---------- pré-preparo do próximo episódio ----------
+  function dropPrewarm() {
+    if (S.pw) clearTimeout(S.pw.timer);
+    S.pw = null;
+    const b = $('pl-nextep');
+    b.classList.remove('next-ready');
+    b.title = T('pl.next'); b.setAttribute('aria-label', T('pl.next'));
+  }
+
+  function cancelPrewarm() {
+    const pw = S.pw;
+    if (pw && !pw.ready) api(`/api/player/prewarm/cancel?file_id=${pw.id}`, { method: 'POST', keepalive: true }).catch(() => {});
+    dropPrewarm();
+  }
+  window.addEventListener('pagehide', () => {
+    if (S.pw && !S.pw.ready && navigator.sendBeacon) navigator.sendBeacon(`/api/player/prewarm/cancel?file_id=${S.pw.id}`);
+  });
+
+  async function startPrewarm() {
+    const next = neighbor(1);
+    if (!next || S.cinema || prefs.get().prewarm_next === false) return;
+    const pw = S.pw = { id: next.id, ready: false, timer: 0 };
+    const check = (st) => {
+      if (S.pw !== pw) return;
+      if (st.state === 'ready') {
+        pw.ready = true;
+        const b = $('pl-nextep');
+        b.classList.add('next-ready');
+        b.title = T('p.next_ready'); b.setAttribute('aria-label', `${T('pl.next')}: ${T('p.next_ready')}`);
+      } else if (['waiting', 'video', 'subtitles'].includes(st.state)) {
+        pw.timer = setTimeout(() => api(`/api/player/prewarm/status?file_id=${pw.id}`).then(check).catch(() => {}), 3000);
+      }
+    };
+    try {
+      check(await api('/api/player/prewarm', { method: 'POST',
+        body: { file_id: next.id, caps: clientCaps(), audio_pref: prefs.get().audio_pref, target: S.target } }));
+    } catch { /* sem pré-preparo: o próximo abre normalmente */ }
+  }
+
+  // ---------- auto-download do próximo episódio (aria2) ----------
+  function bufferedAhead() {
+    const vid = v();
+    const t = vid.currentTime || 0;
+    for (let i = 0; i < vid.buffered.length; i++) {
+      if (vid.buffered.start(i) <= t + 0.5 && vid.buffered.end(i) >= t) {
+        return Math.max(0, vid.buffered.end(i) - t);
+      }
+    }
+    return 0;
+  }
+
+  function clearAutoNextTimers() {
+    if (S.autoNextTimer) { clearTimeout(S.autoNextTimer); S.autoNextTimer = 0; }
+    if (S.autoNextToastTimer) { clearTimeout(S.autoNextToastTimer); S.autoNextToastTimer = 0; }
+    if (S.stallTimer) { clearTimeout(S.stallTimer); S.stallTimer = 0; }
+    if (S.stallRecoverTimer) { clearTimeout(S.stallRecoverTimer); S.stallRecoverTimer = 0; }
+    S.stalledSent = false;
+  }
+
+  function hideAutoNextToast() {
+    if (S.autoNextToastTimer) { clearTimeout(S.autoNextToastTimer); S.autoNextToastTimer = 0; }
+    const box = $('pl-next-toast');
+    if (box) box.hidden = true;
+  }
+
+  function showAutoNextToast(ep) {
+    const box = $('pl-next-toast');
+    const txt = $('pl-next-toast-text');
+    if (!box || !txt) return;
+    if (S.autoNextToastTimer) clearTimeout(S.autoNextToastTimer);
+    txt.textContent = T('p.next_auto_started', { ep });
+    box.hidden = false;
+    S.autoNextToastTimer = setTimeout(() => {
+      S.autoNextToastTimer = 0;
+      box.hidden = true;
+    }, 3200);
+  }
+
+  function dropAutoNext() {
+    clearAutoNextTimers();
+    S.autoNext = null;
+    S.autoNextNotified = false;
+    hideAutoNextToast();
+    const pill = $('pl-next-status');
+    const txt = $('pl-next-status-text');
+    if (pill) { pill.hidden = true; pill.classList.remove('ready', 'paused'); }
+    if (txt) txt.textContent = '';
+  }
+
+  function refreshQueueAfterAutoNext(fid) {
+    if (!fid || S.file !== fid) return;
+    api(`/api/files/${fid}`).then((fresh) => {
+      if (S.file !== fid || !S.info || !fresh) return;
+      if (Array.isArray(fresh.queue) && fresh.queue.length) {
+        S.info.queue = fresh.queue;
+        syncEpisodeButtons();
+      }
+    }).catch(() => {});
+  }
+
+  function applyAutoNextStatus(st, fileId) {
+    if (!st || S.file !== fileId) return;
+    S.autoNext = st;
+    const pill = $('pl-next-status');
+    const txt = $('pl-next-status-text');
+    if (!pill || !txt) return;
+    const ep = st.next_episode != null ? st.next_episode : '';
+    const pct = Math.max(0, Math.min(100, Math.round(Number(st.progress || 0) * 100)));
+    pill.classList.remove('ready', 'paused');
+    if (st.state === 'searching') {
+      pill.hidden = false;
+      txt.textContent = T('p.next_searching', { ep });
+      pollAutoNext(fileId);
+    } else if (st.state === 'throttled' || st.state === 'full_speed') {
+      pill.hidden = false;
+      txt.textContent = T('p.next_downloading', { ep, pct });
+      if (!S.autoNextNotified && ep !== '') {
+        S.autoNextNotified = true;
+        showAutoNextToast(ep);
+      }
+      pollAutoNext(fileId);
+    } else if (st.state === 'paused_on_stall') {
+      pill.hidden = false;
+      pill.classList.add('paused');
+      txt.textContent = T('p.next_paused_stall', { ep });
+      pollAutoNext(fileId);
+    } else if (st.state === 'prewarm') {
+      pill.hidden = false;
+      txt.textContent = T('p.next_preparing', { ep });
+      pollAutoNext(fileId);
+    } else if (st.state === 'ready') {
+      pill.hidden = false;
+      pill.classList.add('ready');
+      txt.textContent = T('p.next_ready');
+      const b = $('pl-nextep');
+      b.classList.add('next-ready');
+      b.title = T('p.next_ready'); b.setAttribute('aria-label', `${T('pl.next')}: ${T('p.next_ready')}`);
+      if (st.next_file_id && !queue().some((q) => q.id === st.next_file_id)) refreshQueueAfterAutoNext(fileId);
+    } else if (st.state === 'waiting_stream') {
+      pill.hidden = true;
+      S.autoNextTimer = setTimeout(() => {
+        if (S.file === fileId) triggerAutoNext(v().duration ? v().currentTime / v().duration : 0.45);
+      }, 15000);
+    } else {
+      if (st.state === 'low_disk_space') note(T('p.next_low_disk'), 5000);
+      pill.hidden = true;
+    }
+  }
+
+  function pollAutoNext(fileId) {
+    clearTimeout(S.autoNextTimer);
+    S.autoNextTimer = setTimeout(() => {
+      if (S.file !== fileId) return;
+      api(`/api/player/auto-next/status?file_id=${encodeURIComponent(fileId)}`)
+        .then((st) => applyAutoNextStatus(st, fileId))
+        .catch(() => {});
+    }, 3000);
+  }
+
+  async function triggerAutoNext(done) {
+    const fileId = S.file;
+    if (!fileId) return;
+    try {
+      const st = await api('/api/player/auto-next/trigger', {
+        method: 'POST',
+        body: {
+          file_id: fileId,
+          progress: done,
+          buffered_ahead: bufferedAhead(),
+          caps: clientCaps(),
+          audio_pref: prefs.get().audio_pref,
+          target: S.target,
+        },
+      });
+      applyAutoNextStatus(st, fileId);
+    } catch { /* erro transitório não interfere na reprodução */ }
+  }
 
   const queueOpen = () => !$('pl-queue').hidden && !$('pl-queue').classList.contains('closing');
   function closeQueue() {
@@ -227,14 +536,17 @@
   let hlsLib = null;
   async function hlsEngine() {
     if (hlsLib === null) {
-      hlsLib = await new Promise((resolve) => {
-        if (window.Hls) { resolve(true); return; }
-        const s = document.createElement('script');
-        s.src = '/vendor/hls.min.js';
-        s.onload = () => resolve(!!window.Hls);
-        s.onerror = () => resolve(false);
-        document.head.appendChild(s);
-      });
+      if (window.Hls) hlsLib = true;
+      else if (!(S.info && S.info.hls_js)) hlsLib = false;
+      else {
+        hlsLib = await new Promise((resolve) => {
+          const s = document.createElement('script');
+          s.src = '/vendor/hls.min.js';
+          s.onload = () => resolve(!!window.Hls);
+          s.onerror = () => resolve(false);
+          document.head.appendChild(s);
+        });
+      }
     }
     if (hlsLib && window.Hls && window.Hls.isSupported()) return 'hlsjs';
     return document.createElement('video').canPlayType('application/vnd.apple.mpegurl') ? 'native' : null;
@@ -300,7 +612,9 @@
     clearTimeout(S.prepTimer);
     const req = ++S.prepReq;              // fechar ou trocar o áudio descarta respostas antigas
     const base = `/api/files/${S.file}`;
-    if (await startHls(at, req, `?${audio != null ? `audio=${audio}&` : ''}caps=${clientCaps()}`)) return;
+    const needHls = !S.info || S.info.mode === 'transcode'
+      || (S.info.cinema && (audio != null || S.info.mode !== 'direct'));
+    if (needHls && await startHls(at, req, q)) return;
     if (req !== S.prepReq) return;
     const poll = async (begin) => {
       let st;
@@ -349,408 +663,28 @@
   function saveProgress() {
     const vid = v();
     if (!S.file || !vid.duration || !isFinite(vid.duration)) return;
-    api('/api/progress', { method: 'POST', body: { file_id: S.file, position: vid.currentTime, duration: vid.duration }, keepalive: true }).catch(() => {});
+    S.saving = api('/api/progress', { method: 'POST', body: { file_id: S.file, position: vid.currentTime, duration: vid.duration }, keepalive: true }).catch(() => {});
   }
 
   // ---------- legendas ----------
-  /** Carrega a linha original `key`; a tradução vem junto (faixa dupla, pronta, upload ou IA). */
-  async function loadCues(key, request) {
-    const req = ++S.cueReq;
-    S.cues = []; S.cur = -1; S.aux = []; S.acur = -1; S.auxInfo = null; S.track = key || '';
-    renderCue(); updateCcButton();
-    if (!key) { note(''); return; }
-    note(request ? T('p.retranslating') : T('p.loading_subs'));
-    try {
-      const r = await (request ? request() : api(`/api/files/${S.file}/cues?track=${encodeURIComponent(key)}`));
-      if (req !== S.cueReq) return; // outra faixa ou vídeo foi escolhido enquanto a tradução rodava
-      applyCues(r);
-    } catch (e) { if (req === S.cueReq) note(e.message, 6000); }
-  }
-
-  function applyCues(r) {
-    S.cues = r.cues; S.src = r.source || 'en';
-    S.aux = r.aux_cues || []; S.acur = -1;
-    S.auxInfo = r.aux_track ? { track: r.aux_track, source: r.aux_source, label: r.aux_label, lang: r.aux_lang } : null;
-    updateCcButton();
-    note(r.warning ? T('p.no_translation', { err: r.warning }) : (r.translated ? '' : (S.src.split('-')[0] === S.target.split('-')[0] ? '' : T('p.translation_off'))), r.warning ? 6000 : 0);
-    S.cur = -1; tick();
-  }
-
-  function cueAt(list, t) {
-    // busca binária pelo último cue que começou antes de t
-    let lo = 0, hi = list.length - 1, ans = -1;
-    while (lo <= hi) { const m = (lo + hi) >> 1; if (list[m].start <= t) { ans = m; lo = m + 1; } else hi = m - 1; }
-    for (let i = ans; i >= 0 && i > ans - 4; i--) if (list[i].end >= t) return i;
-    return -1;
-  }
-
   function tick() {
     if (!S.file) return;
     const vid = v();
-    if (!S.preprepared && vid.duration > 30 && (vid.currentTime / vid.duration) >= 0.6) {
-      S.preprepared = true;
-      const cfg = prefs.config();
-      if (!cfg || cfg.preprepare_next_episode !== false) {
-        api(`/api/files/${S.file}/preprepare-next`, { method: 'POST' }).catch(() => {});
-      }
+    const done = vid.duration ? vid.currentTime / vid.duration : 0;
+    if (!S.autoNextTriggered && vid.duration > 30 && done >= 0.45) {
+      S.autoNextTriggered = true;
+      triggerAutoNext(done);
+    }
+    // 70% ou menos de 4 min restantes (nunca antes de 30%, para vídeos curtos)
+    if (!S.prewarmed && vid.duration > 30 && done >= 0.3 && (done >= 0.7 || vid.duration - vid.currentTime < 240)) {
+      S.prewarmed = true;
+      startPrewarm();
     }
     const t = cueTime() + 0.05;
-    if (S.shadowing && !vid.paused && !S.shadowTimer && S.cur >= 0) {
-      const curCue = S.cues[S.cur];
-      if (curCue && t >= curCue.end && S.shadowWaitCue !== S.cur) {
-        S.shadowWaitCue = S.cur;
-        vid.pause();
-        const ms = S.shadowDelay === 'auto' ? Math.min(6000, Math.max(2000, (curCue.end - curCue.start) * 1000)) : S.shadowDelay * 1000;
-        updateShadowBadge(true);
-        S.shadowTimer = setTimeout(() => {
-          S.shadowTimer = 0;
-          updateShadowBadge(false);
-          if (S.file && S.shadowing) v().play().catch(() => {});
-        }, ms);
-        return;
-      }
-    }
+    if (checkShadowing(vid, t)) return;
     const i = cueAt(S.cues, t);
     const a = S.aux.length ? cueAt(S.aux, t - look.auxOffset()) : -1;   // tradução com sync próprio
     if (i !== S.cur || a !== S.acur) { S.cur = i; S.acur = a; renderCue(); }
-  }
-
-  /** Texto da tradução no instante atual: trilha independente ou `tr` pareado da IA. */
-  function auxText() {
-    if (S.aux.length) return S.acur >= 0 ? S.aux[S.acur].text : '';
-    const c = S.cur >= 0 ? S.cues[S.cur] : null;
-    return (c && c.tr) || '';
-  }
-
-  const seg = (lang) => { try { return new Intl.Segmenter(lang, { granularity: 'word' }); } catch { return null; } };
-
-  function studyLine(text) {
-    const frag = document.createDocumentFragment();
-    const s = seg(S.src);
-    if (!s) { frag.append(text); return frag; }
-    for (const part of s.segment(text)) {
-      if (part.isWordLike) {
-        const lvl = S.vocabMap.get(part.segment.trim().toLowerCase());
-        frag.append(h('span', { class: lvl ? `w srs-${lvl}` : 'w', 'data-w': part.segment, text: part.segment }));
-      } else frag.append(part.segment);
-    }
-    return frag;
-  }
-
-  /** ✦ monocromático (SVG) para explicar a frase; só aparece no hover da legenda ou com o vídeo pausado. */
-  function sparkle() {
-    const ns = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(ns, 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('aria-hidden', 'true');
-    const path = document.createElementNS(ns, 'path');
-    path.setAttribute('d', 'M12 2c.4 4.6 2.4 7.6 7.6 8.6L22 12l-2.4.4C14.4 13.4 12.4 16.4 12 22c-.4-5.6-2.4-8.6-7.6-9.6L2 12l2.4-1.4C9.6 9.6 11.6 6.6 12 2z');
-    svg.append(path);
-    return h('button', { type: 'button', class: 'bulb', title: T('p.explain_phrase'), 'aria-label': T('p.explain_phrase'), 'data-bulb': '1' }, svg);
-  }
-
-  /** Modo Spoiler: marca qual linha é o auxílio (tradução) e limpa a revelação por toque a cada fala nova. */
-  function markAux(auxEl) {
-    $('pl-subs').classList.toggle('blur-aux', !!(window.AiyoriPrefs.get() || {}).sub_blur_aux);
-    const fresh = S.revealCue !== S.cur;
-    S.revealCue = S.cur;
-    for (const el of [$('pl-support'), $('pl-study')]) {
-      el.classList.toggle('is-aux', el === auxEl);
-      if (el !== auxEl || fresh) el.classList.remove('reveal');
-    }
-  }
-
-  function renderCue() {
-    const c = S.cur >= 0 ? S.cues[S.cur] : null;
-    const tr = auxText();
-    const box = $('pl-subs');
-    const dual = S.display === 'dual';
-    box.hidden = !c && !tr;
-    box.classList.toggle('plain', !S.student && !dual);
-    const sup = $('pl-support'); const st = $('pl-study');
-    if (!c && !tr) { sup.textContent = ''; st.textContent = ''; markAux(null); return; }
-    if (!S.student) {
-      sup.textContent = dual && tr && c ? c.text : '';
-      st.replaceChildren(tr || c.text);
-      markAux(tr ? st : null);
-      return;
-    }
-    if (S.invert || !dual) {                 // linha única no Modo Estudante é sempre a original clicável
-      sup.textContent = dual ? tr : '';
-      if (c) st.replaceChildren(studyLine(c.text), sparkle());
-      else st.textContent = '';
-      markAux(dual && tr ? sup : null);
-    } else {
-      if (c) sup.replaceChildren(studyLine(c.text)); else sup.textContent = '';
-      st.textContent = tr || (c ? c.text : '');
-      markAux(tr ? st : null);
-    }
-    look.layout();
-  }
-
-  function syncChanged() { S.cur = -1; renderCue(); tick(); }
-
-  // ---------- explicação / caderno ----------
-  let popCtx = null;
-  async function explain(word, anchor) {
-    const c = S.cues[S.cur];
-    if (!c) return;
-    clearShadowTimer();
-    const wasPlaying = popCtx ? popCtx.wasPlaying : !v().paused;
-    v().pause();
-    const mine = { word, cue: c, data: null, wasPlaying };
-    popCtx = mine;
-    const pop = $('pl-pop');
-    $('pop-word').textContent = word;
-    $('pop-body').replaceChildren(h('div', { class: 'loading' }, h('span', { class: 'spin' }), T('p.consulting')));
-    window.AiyoriHub.showAnimated(pop);
-    place(pop, anchor);
-    try {
-      const d = await api('/api/explain', { method: 'POST', body: { word, sentence: c.text, translation: auxText(), source: S.src, target: S.target } });
-      if (popCtx !== mine) return;          // fechou ou trocou de palavra enquanto consultava
-      mine.data = d;
-      $('pop-body').replaceChildren(...[
-        d.traducao ? h('div', { class: 'tr', text: d.traducao }) : null,
-        d.pronunciation ? h('div', { class: 'muted', text: d.pronunciation }) : null,
-        d.literal ? h('div', { class: 'muted', text: T('p.literal', { text: d.literal }) }) : null,
-        d.nota ? h('div', { text: d.nota }) : null,
-        d.exemplo ? h('div', { class: 'ex' }, h('div', { text: d.exemplo }), d.exemplo_traducao ? h('div', { class: 'muted', text: d.exemplo_traducao }) : null) : null,
-        !d.traducao && !d.nota ? h('div', { class: 'muted', text: T('p.no_data') }) : null].filter(Boolean));
-    } catch (e) {
-      if (popCtx !== mine) return;
-      const tr = auxText();
-      $('pop-body').replaceChildren(...[h('div', { class: 'muted', text: e.message }), tr ? h('div', { class: 'tr', text: tr }) : null].filter(Boolean));
-    }
-  }
-
-  // celular/tela pequena: explicação, Aa e Legendas viram bottom sheets dentro de #player (vale em tela cheia)
-  const sheetMode = () => window.matchMedia('(max-width: 767px), (pointer: coarse) and (max-height: 540px)').matches;
-
-  function place(pop, anchor) {
-    if (sheetMode()) { pop.classList.add('sheet'); pop.style.left = ''; pop.style.top = ''; return; }
-    pop.classList.remove('sheet');
-    const pr = $('player').getBoundingClientRect();
-    const r = anchor ? anchor.getBoundingClientRect() : { left: pr.width / 2, top: pr.height * 0.7, width: 0 };
-    const w = pop.offsetWidth; const ph = pop.offsetHeight;
-    pop.style.left = `${Math.max(10, Math.min(pr.width - w - 10, r.left + r.width / 2 - w / 2))}px`;
-    pop.style.top = `${Math.max(64, r.top - ph - 14)}px`;
-  }
-
-  /** Fecha a explicação; no bottom sheet retoma o vídeo se ele estava tocando. */
-  function hidePop(resume = false) {
-    const pop = $('pl-pop');
-    const ctx = popCtx; popCtx = null;
-    // o sheet desliza a partir de onde o dedo soltou; a posição é limpa depois de fechar
-    window.AiyoriHub.hideAnimated(pop, () => { pop.style.transform = ''; });
-    if (pop.hidden) pop.style.transform = '';
-    if (resume === true && ctx && ctx.wasPlaying && S.file) v().play().catch(() => {});
-  }
-
-  async function saveVocab(word) {
-    const c = S.cues[S.cur];
-    if (!c) return;
-    const d = (popCtx && popCtx.data) || {};
-    const tr = auxText();
-    try {
-      const r = await api('/api/vocab', { method: 'POST', body: {
-        termo: word || c.text, frase: c.text, traducao: d.traducao || (word ? '' : tr), traducao_frase: tr,
-        nota: d.nota || '', literal: d.literal || '', pronunciacao: d.pronunciation || '',
-        exemplo: d.exemplo || '', exemplo_traducao: d.exemplo_traducao || '',
-        idioma_origem: S.src, idioma_destino: S.target, fonte: 'Aiyori Hub', titulo: S.title,
-        tempo: window.AiyoriHub.fmtTime(videoTime(c.start)) } });
-      toast(T('p.saved_hub'), 'ok');
-      const k = String(word || c.text).trim().toLowerCase();
-      if (k && !S.vocabMap.has(k)) { S.vocabMap.set(k, 'learning'); renderCue(); }
-    } catch (e) { toast(e.message, 'bad'); }
-  }
-
-  // ---------- navegação por falas ----------
-  function jump(delta) {
-    if (!S.cues.length) return;
-    clearShadowTimer(); S.shadowWaitCue = -1;
-    const t = cueTime();
-    let i = S.cur;
-    if (i < 0) { i = S.cues.findIndex((c) => c.start > t); i = delta > 0 ? i : i - 1; }
-    else i += delta;
-    i = Math.max(0, Math.min(S.cues.length - 1, i));
-    v().currentTime = videoTime(S.cues[i].start + 0.01);
-    v().play().catch(() => {});
-  }
-  function repeat() {
-    clearShadowTimer(); S.shadowWaitCue = -1;
-    const idx = S.cur >= 0 ? S.cur : cueAt(S.cues, cueTime());
-    const c = idx >= 0 ? S.cues[idx] : null;
-    if (c) { v().currentTime = videoTime(c.start + 0.01); v().play().catch(() => {}); }
-  }
-
-  // ---------- menu Legendas (fonte da tradução, legenda pronta, upload, IA, glossário) ----------
-  const cc = { lang: '', role: 'aux', view: null, busy: false, input: null, list: null, run: null, pages: [] };
-  const ccOpen = () => !$('pl-ccbox').hidden && !$('pl-ccbox').classList.contains('closing');
-
-  function sourceText(a) {
-    if (!a) return '—';
-    if (a.track === 'none') return T('cc.no_tr');
-    if (a.source === 'embedded') return `${T('cc.embedded')} ${(a.lang || '').toUpperCase()}`.trim();
-    return sourceLabel(a.source) || a.source || '—';
-  }
-
-  function updateCcButton() {
-    $('pl-cc-src').textContent = sourceText(S.auxInfo);
-    $('pl-cc').title = T('cc.tip', { src: sourceText(S.auxInfo) });
-    if (ccOpen()) renderCc();
-    window.AiyoriMenu.refresh();
-  }
-
-  const ccRow = (text, value, onclick, o = {}) => h('button', { type: 'button', class: 'pm-row', role: 'menuitem', disabled: !!o.disabled, onclick },
-    h('span', { class: 'pm-label', text }), value ? h('span', { class: 'pm-value', text: value }) : null,
-    o.chev ? h('span', { class: 'pm-chev', 'aria-hidden': 'true', text: '›' }) : null);
-  const ccRadio = (text, on, run) => h('button', { type: 'button', class: 'pm-row radio', role: 'menuitemradio', 'aria-checked': String(!!on), onclick: run },
-    h('span', { class: 'pm-label', text }));
-  const ccBack = () => { if (cc.view === 'page' && cc.pages.length > 1) cc.pages.pop(); else { cc.view = null; cc.pages = []; } renderCc(); };
-  const ccNav = { push: (page) => { cc.pages.push(page); renderCc(); }, pop: () => { cc.pages.pop(); if (!cc.pages.length) cc.view = null; renderCc(); }, render: () => renderCc() };
-  const ccPage = (page) => { cc.view = 'page'; cc.pages = [page]; renderCc(); };
-  const ccHead = (title) => h('button', { type: 'button', class: 'pm-back', role: 'menuitem', onclick: ccBack },
-    h('span', { 'aria-hidden': 'true', text: '‹' }), h('b', { text: title }));
-  const auxName = (a) => (!a || a.source === 'ai' ? T('cc.ai_auto') : a.track === 'none' ? T('cc.none') : sourceText(a));
-  const roleNames = () => ({ aux: T('cc.role_aux'), original: T('cc.role_orig') });
-
-  function renderCc() {
-    const subs = (S.info && S.info.subtitles) || [];
-    const box = $('pl-ccbox');
-    const pick = (fn) => () => { fn(); cc.view = null; renderCc(); };
-    let kids;
-    if (cc.view === 'page' && cc.pages.length) {
-      const page = cc.pages[cc.pages.length - 1];
-      kids = [ccHead(page.title), ...page.items().map((it) => window.AiyoriMenu.row(it, ccNav))];
-    } else if (cc.view === 'aux') {
-      const cur = (S.auxInfo && S.auxInfo.track) || 'ai';
-      kids = [ccHead(T('cc.translation')), ccRadio(T('cc.ai_auto'), cur === 'ai', pick(() => chooseAux('ai'))),
-        ccRadio(T('cc.none'), cur === 'none', pick(() => chooseAux('none'))),
-        ...subs.filter((s) => s.text && s.key !== S.track).map((s) =>
-          ccRadio(`${trackName(s)}${s.code ? ` [${s.code}]` : ''}`, cur === s.key, pick(() => chooseAux(s.key))))];
-    } else if (cc.view === 'lang') {
-      kids = [ccHead(T('cc.search_lang')), ...Object.entries(LANGS).map(([k, t]) =>
-        ccRadio(t, (cc.lang || S.target) === k, pick(() => { cc.lang = k; })))];
-    } else if (cc.view === 'shadow') {
-      const delays = [['auto', T('sh.delay_auto')], [2, '2s'], [3, '3s'], [4, '4s']];
-      kids = [ccHead(T('sh.title')),
-        window.AiyoriMenu.row({ type: 'switch', text: T('sh.enable'), on: S.shadowing, run: toggleShadowing }, ccNav),
-        { type: 'head', text: T('sh.pause_len') },
-        ...delays.map(([val, lbl]) => ccRadio(lbl, S.shadowDelay === val, () => { S.shadowDelay = val; renderCc(); })),
-        h('small', { class: 'pm-note muted', text: T('sh.note') })].map((it) => (it && it.nodeType ? it : window.AiyoriMenu.row(it, ccNav)));
-    } else if (cc.view === 'role') {
-      kids = [ccHead(T('cc.apply_to')), ...Object.entries(roleNames()).map(([k, t]) => ccRadio(t, cc.role === k, pick(() => { cc.role = k; })))];
-    } else if (cc.view === 'search') {
-      kids = [ccHead(T('cc.ready')),
-        h('form', { class: 'pm-search', onsubmit: (e) => { e.preventDefault(); cc.run(); } }, cc.input,
-          h('button', { class: 'pm-step', type: 'submit', text: T('common.search') })),
-        h('small', { class: 'pm-note muted', text: T('cc.search_meta', { lang: LANGS[cc.lang || S.target] || cc.lang, role: cc.role === 'aux' ? T('cc.applies_aux') : T('cc.applies_orig') }) }),
-        cc.list];
-    } else {
-      const { track, subs: style, delay } = window.AiyoriMenu.pages;
-      kids = [h('b', { class: 'pm-title', text: T('cc.title') }),
-        ccRow(track.title, track.value(), () => ccPage(track), { chev: true }),
-        ccRow(T('cc.translation'), auxName(S.auxInfo), () => { cc.view = 'aux'; renderCc(); }, { chev: true }),
-        window.AiyoriMenu.row({ type: 'switch', text: T('menu.blur_aux'), on: !!prefs.get().sub_blur_aux,
-          run: () => prefs.set({ sub_blur_aux: !prefs.get().sub_blur_aux }) }, ccNav),
-        ccRow(style.title, style.value(), () => ccPage(style), { chev: true }),
-        ccRow(delay.title, delay.value(), () => ccPage(delay), { chev: true }),
-        ccRow(T('sh.title'), S.shadowing ? (S.shadowDelay === 'auto' ? T('sh.delay_auto') : `${S.shadowDelay}s`) : T('common.off'),
-          () => { cc.view = 'shadow'; renderCc(); }, { chev: true }),
-        h('hr', { class: 'pm-sep' }),
-        ccRow(T('cc.search_lang'), LANGS[cc.lang || S.target] || cc.lang, () => { cc.view = 'lang'; renderCc(); }, { chev: true }),
-        ccRow(T('cc.apply_to'), roleNames()[cc.role], () => { cc.view = 'role'; renderCc(); }, { chev: true }),
-        h('hr', { class: 'pm-sep' }),
-        ccRow(T('cc.search_ready'), '', openSearch, { chev: true }),
-        ccRow(T('cc.load_file'), '', () => $('cc-file').click()),
-        ccRow(cc.busy ? T('cc.retranslating') : T('cc.retranslate'), '', retranslate, { disabled: !S.track || cc.busy }),
-        ccRow(T('cc.glossary'), '', () => { closeCc(); window.AiyoriStudy.openGlossary(S.mediaId, S.title, $('player')); }, { chev: true, disabled: !S.mediaId }),
-        h('small', { class: 'pm-note muted', text: T('cc.note') })];
-    }
-    box.replaceChildren(...kids);
-  }
-
-  function openCc() { cc.view = null; cc.pages = []; look.closePanel(); closeQueue(); menu.close(); wake(); renderCc(); window.AiyoriHub.showAnimated($('pl-ccbox')); $('pl-cc').classList.add('on'); }
-  function closeCc() {
-    if (!ccOpen()) return;
-    if ($('pl-ccbox').contains(document.activeElement)) document.activeElement.blur();
-    window.AiyoriHub.hideAnimated($('pl-ccbox')); $('pl-cc').classList.remove('on');
-  }
-  const toggleCc = () => (ccOpen() ? closeCc() : openCc());
-
-  async function chooseAux(value) {
-    try { await api(`/api/files/${S.file}/subtitles/select`, { method: 'POST', body: { aux: value } }); }
-    catch (e) { toast(e.message, 'bad'); return; }
-    loadCues(S.track);
-  }
-
-  /** Depois de aplicar/enviar: recarrega a lista de faixas e ativa a nova trilha. */
-  async function afterApply(r) {
-    try { S.info = { ...S.info, ...(await api(`/api/files/${S.file}`)) }; } catch { /* mantém a lista anterior */ }
-    menu.refresh();
-    const key = r.role === 'original' ? r.track : S.track;
-    loadCues(key);
-  }
-
-  function openSearch() {
-    cc.view = 'search';
-    const lang = cc.lang || S.target; const role = cc.role;
-    cc.input = h('input', { type: 'search', id: 'cc-q', class: 'pm-input', placeholder: T('cc.query_ph'), autocomplete: 'off' });
-    cc.list = h('div', { class: 'pm-results', id: 'cc-results' });
-    const use = async (r, button) => {
-      button.disabled = true;
-      try {
-        const out = await api(`/api/files/${S.file}/subtitles/apply`, { method: 'POST', body: { token: r.token, role } });
-        toast(T('cc.applied', { n: out.count }), 'ok');
-        cc.view = null; closeCc();
-        afterApply(out);
-      } catch (e) { toast(e.message, 'bad'); button.disabled = false; }
-    };
-    const list = cc.list; const q = cc.input;
-    cc.run = async () => {
-      put(list, h('div', { class: 'loading' }, h('span', { class: 'spin' }), T('cc.searching')));
-      let d;
-      try { d = await api(`/api/files/${S.file}/subtitles/search?lang=${encodeURIComponent(lang)}${q.value.trim() ? `&q=${encodeURIComponent(q.value.trim())}` : ''}`); }
-      catch (e) { put(list, h('p', { class: 'pm-note muted', text: e.message })); return; }
-      if (!q.value) q.placeholder = `${T('cc.query_title', { title: d.query.title })}${d.query.episode != null ? T('cc.query_ep', { n: d.query.episode }) : ''}`;
-      const rows = d.results.map((r) => {
-        const meta = [r.provider_label, r.lang, r.episode != null ? `ep. ${r.episode}` : null, r.downloads ? T('cc.downloads', { n: r.downloads }) : null,
-          r.hash_match ? T('cc.same_file') : null].filter(Boolean).join(' · ');
-        const b = h('button', { type: 'button', class: 'pm-row pm-res', role: 'menuitem' },
-          h('span', { class: 'pm-res-main' }, h('b', { text: r.name || T('cc.no_name') }), h('small', { class: 'muted', text: meta })),
-          h('span', { class: 'pm-value', text: T('common.use') }));
-        b.addEventListener('click', () => use(r, b));
-        return b;
-      });
-      put(list, d.hint ? h('p', { class: 'pm-note muted', text: d.hint }) : null,
-        ...d.errors.map((e) => h('p', { class: 'pm-note dl-err', text: `${e.provider}: ${e.error}` })),
-        rows.length ? rows : (d.hint ? null : h('p', { class: 'pm-note muted', text: T('cc.none_found') })));
-    };
-    renderCc();
-    cc.run();
-  }
-
-  async function uploadSub(file) {
-    if (!file) return;
-    if (file.size > 5 * 1024 * 1024) { toast(T('cc.too_big'), 'bad'); return; }
-    const buf = await file.arrayBuffer();
-    let content;
-    try { content = new TextDecoder('utf-8', { fatal: true }).decode(buf); }
-    catch { content = new TextDecoder('windows-1252').decode(buf); }   // SRT antigo em ANSI
-    try {
-      const r = await api(`/api/files/${S.file}/subtitles/upload`, { method: 'POST',
-        body: { name: file.name, content, role: cc.role, lang: cc.lang || S.target } });
-      toast(T('cc.loaded', { n: r.count }), 'ok');
-      closeCc();
-      afterApply(r);
-    } catch (e) { toast(e.message, 'bad'); }
-  }
-
-  async function retranslate() {
-    if (!S.track) { toast(T('cc.pick_first'), 'bad'); return; }
-    cc.busy = true; renderCc();
-    try { await loadCues(S.track, () => api(`/api/files/${S.file}/subtitles/retranslate`, { method: 'POST', body: { track: S.track } })); }
-    finally { cc.busy = false; if (ccOpen()) renderCc(); }
   }
 
   // ---------- UI ----------
@@ -759,26 +693,41 @@
   /** Reflete as preferências (menu, wizard ou Alt+D/I) no player. */
   function applyPrefs() {
     const p = prefs.get();
+    const prevOff = S.subOff;
     S.student = p.student_mode; S.invert = p.invert; S.display = p.sub_display === 'single' ? 'single' : 'dual';   // valor inválido/antigo cai no padrão ativo
+    S.subOff = !!p.sub_off;
     const vid = v();
     vid.defaultPlaybackRate = p.speed; vid.playbackRate = p.speed;
     vid.style.filter = FILTERS[p.visual_profile] || '';
-    renderCue(); updateSkip();
-    if (ccOpen()) renderCc();
+    if (S.file && S.subOff !== prevOff) {
+      if (S.subOff) {
+        S.cueReq++;
+        stopCueChain();
+        S.cueLoading = false; S.cueSeekPending = false;
+        note('');
+      } else {
+        const key = S.track || S.lastTrack || (defaultSubTrack() && defaultSubTrack().key) || '';
+        if (key) loadCues(key);
+      }
+    }
+    renderCue(); updateSkip(); updateCcButton();
   }
 
   /** Só capítulos nomeados como abertura/encerramento. O automático pula uma vez; se voltar, vira botão. */
   function updateSkip() {
     const b = $('pl-skip'); const t = v().currentTime; const mode = prefs.get().skip_mode;
     const ch = S.file && mode !== 'off' ? bar.chapterAt(t) : null;
-    if (!ch || ch.kind === 'episode' || t > ch.end - 1) { b.hidden = true; return; }
+    if (!ch || ch.kind === 'episode' || t > ch.end - 1) { if (!b.hidden) b.hidden = true; return; }
     const name = ch.kind === 'op' ? T('p.skip_intro') : T('p.skip_outro');
     if (mode === 'auto' && !S.skipped.has(ch.start) && !v().paused && !bar.isDragging()) {
       S.skipped.add(ch.start); b.hidden = true; v().currentTime = ch.end;
       note(T('p.skipping', { name }), 2000);
       return;
     }
-    S.skipTo = ch.end; b.textContent = T('p.skip_btn', { name }); b.hidden = false;
+    S.skipTo = ch.end;
+    const label = T('p.skip_btn', { name });
+    if (b.textContent !== label) b.textContent = label;   // timeupdate: sem reescrever o mesmo texto
+    if (b.hidden) b.hidden = false;
   }
 
   function onEnded() {
@@ -918,13 +867,44 @@
       openCc, openLook: () => { closeCc(); closeQueue(); look.togglePanel(); wake(); },
       openHelp: () => { if (window.AiyoriShortcuts) window.AiyoriShortcuts.openModal($('player')); else $('pl-helpbox').hidden = false; },
       closePlayer: exitEpisode,
+      downloadPhone: window.AiyoriOffline ? () => { if (S.file) window.AiyoriOffline.openSheet(S.file, $('pl-title') ? $('pl-title').textContent : ''); } : null,
       redoOnboarding: () => { close(); window.AiyoriOnboarding.open(); },
     });
     prefs.onChange(applyPrefs);
     vid.addEventListener('volumechange', syncVolume);
     syncVolume();
     for (const ev of ['play', 'pause', 'emptied']) vid.addEventListener(ev, () => $('player').classList.toggle('playing', !vid.paused));
-    vid.addEventListener('play', wake);
+    vid.addEventListener('play', () => { wake(); sendDiscordPresence('play'); });
+    vid.addEventListener('waiting', () => {
+      if (!S.file || !S.cinema || !S.autoNext) return;
+      if (!['throttled', 'full_speed'].includes(S.autoNext.state)) return;
+      if (S.stallRecoverTimer) { clearTimeout(S.stallRecoverTimer); S.stallRecoverTimer = 0; }
+      if (S.stallTimer || S.stalledSent) return;
+      const fid = S.file;
+      S.stallTimer = setTimeout(() => {
+        S.stallTimer = 0;
+        if (S.file !== fid || !S.cinema) return;
+        S.stalledSent = true;
+        api('/api/player/auto-next/stall', { method: 'POST', body: { file_id: fid, stalled: true } })
+          .then((st) => applyAutoNextStatus(st, fid))
+          .catch(() => {});
+      }, 2000);
+    });
+    vid.addEventListener('playing', () => {
+      if (S.stallTimer) { clearTimeout(S.stallTimer); S.stallTimer = 0; }
+      if (!S.stalledSent || !S.file) return;
+      if (S.stallRecoverTimer) clearTimeout(S.stallRecoverTimer);
+      const fid = S.file;
+      S.stallRecoverTimer = setTimeout(() => {
+        S.stallRecoverTimer = 0;
+        if (S.file !== fid || vid.paused || vid.readyState < 3) return;
+        if (S.cinema && bufferedAhead() < 3) return;
+        S.stalledSent = false;
+        api('/api/player/auto-next/stall', { method: 'POST', body: { file_id: fid, stalled: false } })
+          .then((st) => applyAutoNextStatus(st, fid))
+          .catch(() => {});
+      }, 1500);
+    });
     vid.addEventListener('timeupdate', updateSkip);
     vid.addEventListener('click', () => { if (!S.swallow) togglePlay(); });
     vid.addEventListener('dblclick', fullscreen);
@@ -981,8 +961,12 @@
         note(`${next}x`, 1200);
       };
       const handlers = {
-        play: togglePlay, seek_back: () => { v().currentTime -= 5; }, seek_fwd: () => { v().currentTime += 5; },
+        play: togglePlay, play_alt: togglePlay,
+        seek_back: () => { v().currentTime -= 5; }, seek_fwd: () => { v().currentTime += 5; },
+        vol_up: () => { v().volume = Math.min(1, v().volume + 0.1); },
+        vol_down: () => { v().volume = Math.max(0, v().volume - 0.1); },
         speed_down: () => stepSpeed(-1), speed_up: () => stepSpeed(1),
+        sub_toggle: () => setSubOff(!S.subOff, true),
         cc: toggleCc, student: () => prefs.set({ student_mode: !S.student }), shadowing: toggleShadowing,
         repeat, prev_cue: () => jump(-1), next_cue: () => jump(1), save_phrase: () => saveVocab(''),
         invert: () => prefs.set({ invert: !S.invert }),
@@ -993,9 +977,6 @@
       if (handlers[act]) { e.preventDefault(); handlers[act](); wake(); return; }
     }
     if (e.altKey || e.ctrlKey || e.metaKey) return;
-    if (k === 'k') { e.preventDefault(); togglePlay(); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); v().volume = Math.min(1, v().volume + 0.1); }
-    else if (e.key === 'ArrowDown') { e.preventDefault(); v().volume = Math.max(0, v().volume - 0.1); }
     wake();
   }
 
@@ -1011,8 +992,8 @@
     window.AiyoriI18n.onChange(() => { updateCcButton(); updateSkip(); if (S.file) $('pl-ep').textContent = S.info && S.info.file && S.info.file.episode != null ? T('p.episode', { n: S.info.file.episode }) : $('pl-ep').textContent; });
     $('pl-full').addEventListener('click', fullscreen);
     vid.addEventListener('timeupdate', tick);
-    vid.addEventListener('seeked', () => { clearShadowTimer(); S.shadowWaitCue = -1; tick(); });
-    vid.addEventListener('pause', () => { saveProgress(); wake(); });
+    vid.addEventListener('seeked', () => { clearShadowTimer(); S.shadowWaitCue = -1; tick(); sendDiscordPresence('seek'); if (S.cueChain) refreshCues(); else if (S.cueLoading) S.cueSeekPending = true; });
+    vid.addEventListener('pause', () => { saveProgress(); wake(); sendDiscordPresence('pause'); });
     vid.addEventListener('ended', onEnded);
     vid.addEventListener('error', () => { if (S.file && vid.getAttribute('src')) note(T('p.cannot_play'), 6000); });
     $('pl-close').addEventListener('click', exitEpisode);
@@ -1044,8 +1025,8 @@
       const w = e.target.closest('.w'); if (w) explain(w.dataset.w, w);
     });
     $('pop-close').addEventListener('click', () => hidePop(sheetMode()));
-    $('pop-save').addEventListener('click', () => saveVocab(popCtx ? popCtx.word : ''));
-    $('pop-speak').addEventListener('click', () => { if (popCtx) window.AiyoriHub.speak(popCtx.word, S.src); });
+    $('pop-save').addEventListener('click', () => saveVocab(study.getPopCtx() ? study.getPopCtx().word : ''));
+    $('pop-speak').addEventListener('click', () => { const p = study.getPopCtx(); if (p) window.AiyoriHub.speak(p.word, S.src); });
     initTouch();
     initControls(vid);
     const plTop = document.querySelector('#player .pl-top');
@@ -1056,6 +1037,14 @@
       if (e.pointerType === 'mouse' && performance.now() - lastTouchAt > 800) wake();
     });
     document.addEventListener('keydown', onKey, true);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { clearTimeout(S.cueTimer); S.cueTimer = 0; }
+      else if (S.cueChain && !S.cueChain.busy) refreshCues();
+    });
+    document.addEventListener('aiyori:lang', () => {
+      updateCcButton();
+      if (S.file) syncEpisodeButtons();
+    });
     window.addEventListener('beforeunload', saveProgress);
   });
 

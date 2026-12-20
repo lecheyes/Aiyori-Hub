@@ -1,0 +1,145 @@
+name: Release Tauri
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: |
+            requirements.txt
+            requirements-build.txt
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Python dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-build.txt pytest
+
+      - name: Run Python and Web regression tests
+        shell: pwsh
+        run: |
+          node --test tests/test_web_sanity.mjs
+          python -m pytest tests/test_platform_os.py tests/test_diagnostics.py tests/test_remote.py -q
+
+      - name: Build Python sidecar (--onedir)
+        shell: pwsh
+        run: python tools/build_sidecar.py
+
+      - name: Run Rust unit tests
+        shell: pwsh
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build NSIS installer (Tauri v2)
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+        run: |
+          $override = @{}
+          if ($env:TAURI_SIGNING_PRIVATE_KEY) {
+            Write-Host "Assinatura do updater detectada; ativando createUpdaterArtifacts."
+            $override["bundle"] = @{ createUpdaterArtifacts = $true }
+          }
+          if ($env:TAURI_UPDATER_PUBKEY) {
+            $override["plugins"] = @{ updater = @{ pubkey = $env:TAURI_UPDATER_PUBKEY } }
+          }
+
+          if ($override.Count -gt 0) {
+            $cfgFile = Join-Path $env:RUNNER_TEMP "tauri-release-override.json"
+            $override | ConvertTo-Json -Depth 5 | Set-Content -Path $cfgFile -Encoding UTF8
+            npx --yes @tauri-apps/cli@^2 build --bundles nsis --config $cfgFile
+          } else {
+            npx --yes @tauri-apps/cli@^2 build --bundles nsis
+          }
+
+      - name: Prepare release artifacts, latest.json and SHA256SUMS.txt
+        id: artifacts
+        shell: pwsh
+        run: |
+          $nsisDir = "src-tauri/target/release/bundle/nsis"
+          $outDir = "release-artifacts"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $installers = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" -File
+          if (-not $installers) {
+            throw "Nenhum instalador NSIS encontrado em $nsisDir"
+          }
+          foreach ($f in $installers) {
+            Copy-Item $f.FullName -Destination $outDir -Force
+          }
+
+          $sigs = Get-ChildItem -Path $nsisDir -Filter "*.sig" -File
+          if ($sigs) {
+            foreach ($s in $sigs) {
+              Copy-Item $s.FullName -Destination $outDir -Force
+            }
+            $conf = Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+            $version = $conf.version
+            $tag = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { "v$version" }
+            $exe = $installers | Select-Object -First 1
+            $sigPath = "$($exe.FullName).sig"
+            if (Test-Path $sigPath) {
+              $sigText = (Get-Content $sigPath -Raw).Trim()
+              $encodedName = [uri]::EscapeDataString($exe.Name)
+              $dlUrl = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/$tag/$encodedName"
+              $latest = @{
+                version   = $version
+                notes     = "Aiyori Hub $tag"
+                pub_date  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+                platforms = @{
+                  "windows-x86_64" = @{
+                    signature = $sigText
+                    url       = $dlUrl
+                  }
+                }
+              }
+              $latest | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $outDir "latest.json") -Encoding UTF8
+            }
+          }
+
+          $sumsPath = Join-Path $outDir "SHA256SUMS.txt"
+          $lines = Get-ChildItem -Path $outDir -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $lines | Set-Content -Path $sumsPath -Encoding UTF8
+          Write-Host "Artefatos gerados:"
+          Get-ChildItem -Path $outDir -File | Select-Object Name, Length
+
+      - name: Create Draft GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: release-artifacts/*

@@ -16,8 +16,8 @@
   const THEME_LS = 'aiyori-hub-theme';
   const ACCENT_LS = 'aiyori-hub-accent';     // só a cor personalizada (#RRGGBB), lida por theme-init.js sem flash
   const THEME_META = { aiyori: ['#0E111B', 'dark'], dark: ['#0B0B0E', 'dark'], light: ['#F5F7FB', 'light'] };
-  const DEFAULTS = Object.freeze({ student_mode: true, invert: true, auto_play: true, auto_next: false,
-    skip_mode: 'button', speed: 1, visual_profile: 'original', sub_display: 'dual', audio_pref: 'original', sub_gap: 8, sub_blur_aux: false, accent: 'sapphire', theme: 'aiyori' });
+  const DEFAULTS = Object.freeze({ student_mode: true, invert: true, auto_play: true, auto_next: false, prewarm_next: true,
+    skip_mode: 'button', speed: 1, visual_profile: 'original', sub_display: 'dual', audio_pref: 'original', sub_gap: 8, sub_blur_aux: false, sub_off: false, accent: 'sapphire', theme: 'aiyori' });
 
   let cfg = null;
   let state = { ...DEFAULTS };
@@ -36,12 +36,16 @@
   function applyTheme(id) {
     const t = THEMES.includes(id) ? id : 'aiyori';
     document.documentElement.dataset.theme = t;
+    try { localStorage.setItem(THEME_LS, t); } catch { /* cota cheia */ }
+    if (document.documentElement.dataset.appMode === 'cinema') {
+      window.AiyoriAccent.applyCinemaLook();
+      return;
+    }
     const [color, scheme] = THEME_META[t];
     const tc = document.querySelector('meta[name="theme-color"]');
     if (tc) tc.content = color;
     const cs = document.querySelector('meta[name="color-scheme"]');
     if (cs) cs.content = scheme;
-    try { localStorage.setItem(THEME_LS, t); } catch { /* cota cheia */ }
     applyAccent(state.accent, t);
   }
 
@@ -49,17 +53,19 @@
     const root = document.documentElement.style;
     const isLight = (themeOverride || document.documentElement.dataset.theme || state.theme) === 'light';
     if (isCustom(id)) {
-      window.AiyoriAccent.applyCustomAccent(id, isLight);
       try { localStorage.setItem(ACCENT_LS, id.toUpperCase()); } catch { /* cota cheia */ }
+      if (document.documentElement.dataset.appMode === 'cinema') {
+        window.AiyoriAccent.applyCinemaLook();
+        return;
+      }
+      window.AiyoriAccent.applyCustomAccent(id, isLight);
       return;
     }
     try { localStorage.removeItem(ACCENT_LS); } catch { /* sem storage */ }
-    window.AiyoriAccent.VARS.forEach((name) => root.removeProperty(name));
+    window.AiyoriAccent.clearInline();
+    if (document.documentElement.dataset.appMode === 'cinema') { window.AiyoriAccent.applyCinemaLook(); return; }
     const colors = (ACCENTS[id] || ACCENTS.sapphire)[1];
-    if (!colors) {
-      ['--accent', '--accent-hover', '--brand'].forEach((name) => root.removeProperty(name));
-      return;
-    }
+    if (!colors) return;
     if (isLight) {
       root.setProperty('--accent', colors[2]);
       root.setProperty('--accent-hover', colors[2]);
@@ -113,6 +119,12 @@
       if (!pendingLang && cfg && window.AiyoriI18n.valid(cfg.ui_language) && (isLocal() || !hasLangChoice())) {
         window.AiyoriI18n.set(cfg.ui_language);
       }
+      if (cfg && cfg.cinema) {
+        let local = null;
+        try { local = localStorage.getItem('aiyori-hub-cinema-look'); } catch { /* sem storage */ }
+        window.AiyoriAccent.setCinemaLook(isLocal() || !local
+          ? { theme: cfg.cinema.theme, accent: cfg.cinema.accent_color, cover: cfg.cinema.cover_accent } : {});
+      }
       const old = read(LEGACY);
       state = { ...DEFAULTS,
         ...(old && !isLocal() ? { student_mode: old.student !== false, invert: old.invert !== false } : {}),
@@ -151,7 +163,10 @@
     finally { if (pendingLang === code) pendingLang = null; }
   }
 
-  window.AiyoriPrefs = { load, set, setLanguage, accentName, isCustomAccent: isCustom, get: () => state, config: () => cfg, isLocal, applyAccent, applyTheme, ACCENTS, THEMES,
+  // antes de /api/config responder, `state` ainda são os padrões: aplicá-los sobrescreveria o tema salvo
+  const reapply = () => { if (cfg) applyTheme(state.theme); };
+
+  window.AiyoriPrefs = { load, set, setLanguage, accentName, isCustomAccent: isCustom, get: () => state, config: () => cfg, isLocal, applyAccent, applyTheme, reapply, ACCENTS, THEMES,
     onChange: (fn) => { listeners.add(fn); } };
   document.addEventListener('DOMContentLoaded', () => { load(); });
 })();
