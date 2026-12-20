@@ -11,7 +11,8 @@ import time
 import uuid
 from pathlib import Path
 
-NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+from . import platform_os
+
 EXTERNAL_PLAYERS = ("mpv", "vlc", "mpchc", "custom")
 
 _CANDIDATES: dict[str, tuple[tuple[str, ...], tuple[Path, ...]]] = {
@@ -203,9 +204,10 @@ def parse_mpv_ipc_response(raw_line: str) -> float | None:
 class ExternalPlayerManager:
     """Lança player externo sem console extra e sincroniza progresso do MPV via JSON IPC."""
 
-    def __init__(self, db, cache_dir: Path):
+    def __init__(self, db, cache_dir: Path, *, discord_rpc=None):
         self.db = db
         self.cache_dir = Path(cache_dir)
+        self.discord_rpc = discord_rpc
         self._lock = threading.Lock()
         self._stop = False
         self._proc: subprocess.Popen | None = None
@@ -225,12 +227,13 @@ class ExternalPlayerManager:
         return st
 
     def launch(self, file_row: dict, kind: str, *, custom_path: str = "", extra_args: str = "",
-               start_sec: float = 0.0, sub_files: list[Path] | None = None) -> dict:
+               start_sec: float = 0.0, sub_files: list[Path] | None = None,
+               media_info: dict | None = None) -> dict:
         exe = resolve_executable(kind, custom_path)
         video_path = Path(file_row["path"])
         if not video_path.is_file():
             raise FileNotFoundError("Arquivo de vídeo não encontrado no disco.")
-        ipc_pipe = rf"\\.\pipe\aiyori-mpv-{uuid.uuid4().hex[:10]}" if (kind == "mpv" and sys.platform == "win32") else ""
+        ipc_pipe = rf"\\.\pipe\aiyori-mpv-{uuid.uuid4().hex[:10]}" if (kind == "mpv" and platform_os.is_windows()) else ""
         cmd = build_command(kind, exe, video_path, sub_files=sub_files,
                             start_sec=start_sec, extra_args=extra_args, ipc_pipe=ipc_pipe)
         proc = subprocess.Popen(
@@ -238,7 +241,6 @@ class ExternalPlayerManager:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            creationflags=NO_WINDOW,
         )
         with self._lock:
             self._proc = proc
@@ -247,7 +249,14 @@ class ExternalPlayerManager:
                 "position": float(start_sec or 0), "duration": 0.0,
                 "ipc_synced": False, "error": "",
             }
-        threading.Thread(target=self._watch, args=(proc, file_row["id"], kind, ipc_pipe), daemon=True).start()
+        if self.discord_rpc is not None and media_info:
+            self.discord_rpc.update({
+                **media_info,
+                "position": float(start_sec or 0),
+                "duration": float(media_info.get("duration") or 0),
+                "paused": False,
+            }, event="play")
+        threading.Thread(target=self._watch, args=(proc, file_row["id"], kind, ipc_pipe, media_info), daemon=True).start()
         return self.status()
 
     def _query_mpv_pipe(self, pipe_path: str, prop: str) -> float | None:
@@ -260,23 +269,52 @@ class ExternalPlayerManager:
         except OSError:
             return None
 
-    def _watch(self, proc: subprocess.Popen, fid: str, kind: str, ipc_pipe: str) -> None:
+    def _query_mpv_bool(self, pipe_path: str, prop: str) -> bool | None:
+        payload = (json.dumps({"command": ["get_property", prop]}) + "\n").encode("utf-8")
+        try:
+            with open(pipe_path, "r+b", buffering=0) as fh:
+                fh.write(payload)
+                line = fh.readline().decode("utf-8", "replace")
+                data = json.loads(line)
+                if isinstance(data, dict) and data.get("error") == "success" and isinstance(data.get("data"), bool):
+                    return data["data"]
+                return None
+        except (OSError, ValueError):
+            return None
+
+    def _watch(self, proc: subprocess.Popen, fid: str, kind: str, ipc_pipe: str,
+               media_info: dict | None = None) -> None:
         last_pos, last_dur = 0.0, 0.0
+        last_paused: bool | None = None
+        last_rpc_at = 0.0
         try:
             while not self._stop and proc.poll() is None:
                 if kind == "mpv" and ipc_pipe:
                     pos = self._query_mpv_pipe(ipc_pipe, "time-pos")
                     dur = self._query_mpv_pipe(ipc_pipe, "duration")
+                    paused = self._query_mpv_bool(ipc_pipe, "pause")
                     if pos is not None and dur is not None and dur > 0:
                         last_pos, last_dur = pos, dur
                         self.db.progress_put(fid, pos, dur)
                         with self._lock:
                             if self._proc is proc:
                                 self._state.update(position=pos, duration=dur, ipc_synced=True)
+                        if self.discord_rpc is not None and media_info:
+                            is_paused = bool(paused) if paused is not None else False
+                            now = time.monotonic()
+                            if last_paused is None or is_paused != last_paused or (now - last_rpc_at) >= 15.0:
+                                ev = "pause" if is_paused else "play"
+                                self.discord_rpc.update({
+                                    **media_info, "position": pos, "duration": dur, "paused": is_paused,
+                                }, event=ev)
+                                last_paused = is_paused
+                                last_rpc_at = now
                 time.sleep(2.0)
         finally:
             if last_dur > 0:
                 self.db.progress_put(fid, last_pos, last_dur)
+            if self.discord_rpc is not None and media_info:
+                self.discord_rpc.clear()
             with self._lock:
                 if self._proc is proc:
                     self._state["running"] = False

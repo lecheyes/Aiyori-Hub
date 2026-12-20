@@ -5,17 +5,21 @@
   const LS = 'aiyori-hub-shortcuts';
   const T = (key, params) => window.t(key, params);
   const ACTIONS = [
-    'play', 'seek_back', 'seek_fwd', 'speed_down', 'speed_up',
-    'cc', 'student', 'shadowing', 'repeat', 'prev_cue', 'next_cue',
+    'play', 'play_alt', 'seek_back', 'seek_fwd', 'vol_up', 'vol_down', 'speed_down', 'speed_up',
+    'sub_toggle', 'cc', 'student', 'shadowing', 'repeat', 'prev_cue', 'next_cue',
     'save_phrase', 'invert', 'next_unwatched', 'next_ep', 'prev_ep',
     'mute', 'fullscreen', 'help',
   ];
   const DEFAULTS = Object.freeze({
     play: 'Space',
+    play_alt: 'K',
     seek_back: 'ArrowLeft',
     seek_fwd: 'ArrowRight',
+    vol_up: 'ArrowUp',
+    vol_down: 'ArrowDown',
     speed_down: '[',
     speed_up: ']',
+    sub_toggle: 'V',
     cc: 'Alt+L',
     student: 'Alt+D',
     shadowing: 'Alt+H',
@@ -97,7 +101,11 @@
 
   function labelForKey(combo) {
     if (combo === 'Space') return T('help.space');
-    return combo;
+    return String(combo || '')
+      .replace(/\bArrowUp\b/g, '↑')
+      .replace(/\bArrowDown\b/g, '↓')
+      .replace(/\bArrowLeft\b/g, '←')
+      .replace(/\bArrowRight\b/g, '→');
   }
 
   let activeDlg = null;

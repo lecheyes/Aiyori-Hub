@@ -4,7 +4,25 @@
 
 (() => {
   const T = (key, params) => window.t(key, params);
-  const { api, h, toast } = window.AiyoriHub;
+  const { api, h, toast, speakSvgIcon, svgIcon } = window.AiyoriHub;
+  const exportSvg = () => {
+    const s = svgIcon([
+      ['path', { d: 'M12 3v12' }],
+      ['path', { d: 'M7 10l5 5 5-5' }],
+      ['path', { d: 'M5 21h14' }],
+    ]);
+    s.setAttribute('class', 'ico-svg');
+    return s;
+  };
+  const importSvg = () => {
+    const s = svgIcon([
+      ['path', { d: 'M12 15V3' }],
+      ['path', { d: 'M7 8l5-5 5 5' }],
+      ['path', { d: 'M5 21h14' }],
+    ]);
+    s.setAttribute('class', 'ico-svg');
+    return s;
+  };
 
   /** <dialog> modal no `container` (o player, em tela cheia, precisa do diálogo dentro dele). */
   function modal(cls, container, ...kids) {
@@ -23,8 +41,10 @@
     const tgt = h('input', { type: 'text', id: 'gloss-tgt', placeholder: T('st.ph_tgt'), maxlength: '200', autocomplete: 'off' });
     const note = h('input', { type: 'text', id: 'gloss-note', placeholder: T('st.ph_note'), maxlength: '500', autocomplete: 'off' });
     const base = `/api/anime/${encodeURIComponent(mediaId)}/glossary`;
+    const packBase = `/api/media/${encodeURIComponent(mediaId)}/glossary/pack`;
     const render = (items) => put(list, items.length ? items.map((g) => h('div', { class: 'gloss-item' },
       h('div', {}, h('b', { text: g.source_term }), h('span', { class: 'muted', text: ' → ' }), h('span', { text: g.target_term }),
+        g.category ? h('span', { class: 'gloss-cat', text: g.category }) : null,
         g.note ? h('div', { class: 'muted', text: g.note }) : null),
       h('button', { class: 'icon', type: 'button', title: T('st.remove_term'), text: '✕', onclick: async () => {
         try { await api(`${base}/${g.id}`, { method: 'DELETE' }); load(); } catch (e) { toast(e.message, 'bad'); }
@@ -49,6 +69,21 @@
         render(r.items);
       } catch (e) { toast(e.message, 'bad'); }
     } });
+    const packMode = h('select', { id: 'gloss-pack-mode', class: 'gloss-pack-mode', 'aria-label': T('st.pack_mode_aria') },
+      h('option', { value: 'merge', text: T('st.pack_merge') }),
+      h('option', { value: 'replace', text: T('st.pack_replace') }));
+    const packFileIn = h('input', { type: 'file', accept: '.json,application/json', hidden: true, id: 'gloss-pack-file', onchange: async () => {
+      const f = packFileIn.files && packFileIn.files[0]; packFileIn.value = '';
+      if (!f) return;
+      if (f.size > 512000) { toast(T('st.import_big'), 'bad'); return; }
+      let parsed;
+      try { parsed = JSON.parse(await f.text()); } catch { toast(T('st.pack_invalid'), 'bad'); return; }
+      try {
+        const r = await api(packBase, { method: 'POST', body: { mode: packMode.value, pack: parsed } });
+        toast(T('st.pack_imported', { added: r.added, updated: r.updated, skipped: r.skipped, total: r.total }), 'ok');
+        render(r.items);
+      } catch (e) { toast(e.message, 'bad'); }
+    } });
     let dlg = null;
     dlg = modal('gloss-dialog', container,
       h('h3', { text: T('st.gloss_title', { name: name || T('st.work') }) }),
@@ -56,6 +91,13 @@
         h('button', { class: 'btn primary', type: 'submit', id: 'gloss-add', text: T('common.add') })),
       h('small', { class: 'muted', text: T('st.gloss_note') }),
       list,
+      h('div', { class: 'gloss-pack-row' },
+        h('a', { class: 'btn ghost gloss-pack-btn', id: 'gloss-pack-export', href: packBase, download: `aiyori-glossary-${mediaId}.json` },
+          exportSvg(), h('span', { text: T('st.export_pack') })),
+        h('button', { class: 'btn ghost gloss-pack-btn', type: 'button', id: 'gloss-pack-import', onclick: () => packFileIn.click() },
+          importSvg(), h('span', { text: T('st.import_pack') })),
+        packMode,
+        packFileIn),
       h('div', { class: 'dlg-actions' },
         h('span', { class: 'inline' },
           h('a', { class: 'btn ghost', id: 'gloss-export', href: `${base}/export`, download: `aiyori-glossario-${mediaId}.csv`, text: T('st.export_csv') }),
@@ -110,7 +152,7 @@
       const head = () => [
         h('div', { class: 'fc-term', lang: it.idioma_origem || null, text: term }),
         it.frase && it.frase !== term ? h('p', { class: 'fc-ctx', lang: it.idioma_origem || null, text: it.frase }) : null,
-        h('button', { class: 'icon', type: 'button', title: T('st.listen'), text: '🔊', onclick: (e) => { e.stopPropagation(); speak(term, it.idioma_origem); } })];
+        h('button', { class: 'icon', type: 'button', title: T('st.listen'), 'aria-label': T('st.listen'), onclick: (e) => { e.stopPropagation(); speak(term, it.idioma_origem); } }, speakSvgIcon())];
       if (!flipped) {
         setFlip(false, false);
         put(frontFace, head(), h('p', { class: 'fc-hint muted', text: T('st.tap') }));

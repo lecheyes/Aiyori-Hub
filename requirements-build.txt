@@ -1,0 +1,2 @@
+# Dependências exclusivas de empacotamento (não exigidas em runtime)
+pyinstaller>=6.10,<7

@@ -47,9 +47,9 @@
     delay: { get title() { return T('menu.delay'); }, value: () => delayText(ctx.delay('offset')),
       items: () => [...delayRows('offset', () => T('menu.sub_label')), ...delayRows('auxOffset', () => T('menu.only_tr')),
         { type: 'note', text: T('menu.delay_note') }] },
-    track: { get title() { return T('menu.track'); }, value: () => (ctx.tracks().find((t) => t[0] === ctx.track()) || [null, T('menu.none_track')])[1],
+    track: { get title() { return T('menu.track'); }, value: () => (P().sub_off ? T('menu.none_track') : (ctx.tracks().find((t) => t[0] === ctx.track()) || [null, T('menu.none_track')])[1]),
       items: () => [['', T('menu.none_track'), false], ...ctx.tracks()].map(([k, text, disabled]) =>
-        ({ type: 'radio', text, disabled, on: ctx.track() === k, run: () => ctx.setTrack(k) })) },
+        ({ type: 'radio', text, disabled, on: (P().sub_off ? '' : ctx.track()) === k, run: () => ctx.setTrack(k) })) },
     display: pref(() => T('menu.display'), 'sub_display', DISPLAY),
     subs: { get title() { return T('menu.style'); }, value: () => (P().student_mode ? T('menu.student') : label(DISPLAY, P().sub_display)),
       items: () => [link(pages.display), studentToggle(), toggle(T('menu.invert'), 'invert'), toggle(T('menu.blur_aux'), 'sub_blur_aux'),
@@ -82,10 +82,15 @@
 
   function root() {
     const skippable = ctx.chapters().some((c) => c.kind !== 'episode');
-    return [pages.speed, pages.autoplay, pages.autonext, pages.skip, pages.visual, pages.appearance, pages.prefs]
-      .map((page) => (page === pages.skip && !skippable
+    const audioCount = ctx.audios().length;
+    const base = [pages.speed];
+    if (audioCount > 1) base.push(link(pages.audio));
+    else if (audioCount === 1) base.push({ type: 'page', page: pages.audio, text: pages.audio.title, disabled: true, value: pages.audio.value() });
+    base.push(pages.autoplay, pages.autonext, pages.skip, pages.visual, pages.appearance, pages.prefs);
+    return base
+      .map((page) => (page && page.type ? page : (page === pages.skip && !skippable
         ? { type: 'page', page, text: page.title, disabled: true, value: T('menu.no_chapters') }
-        : link(page))).concat([action(T('menu.collapse'), ctx.closePlayer)]);
+        : link(page)))).concat(ctx.downloadPhone ? [action(T('off.btn'), ctx.downloadPhone)] : [], [action(T('menu.collapse'), ctx.closePlayer)]);
   }
 
   function row(item, nav = settingsNav) {

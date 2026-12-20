@@ -13,9 +13,14 @@ IMG_HOSTS = (
     "media.kitsu.io",
     "cdn.myanimelist.net",
     "img1.ak.crunchyroll.com",
+    "imgsrv.crunchyroll.com",
     "static.crunchyroll.com",
+    "www.crunchyroll.com",
     "simkl.in",
     "m.media-amazon.com",
+    "images.metahub.space",      # pôsteres/backdrops do Cinemeta
+    "live.metahub.space",
+    "episodes.metahub.space",
 )
 # o CDN artworks.thetvdb.com não conecta em algumas redes/VPNs; o mesmo arquivo é servido em thetvdb.com/banners/
 _MIRRORS = {"artworks.thetvdb.com": "thetvdb.com"}

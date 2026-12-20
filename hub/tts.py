@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import importlib.util
 import io
@@ -18,10 +19,11 @@ from typing import Callable
 
 import httpx
 
+from . import platform_os
 from . import paths
 from .tts_voices import find_voice, normalize_lang
 
-NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+NO_WINDOW = platform_os.subprocess_kwargs().get("creationflags", 0)
 EDGE_TIMEOUT = 6.0
 KOKORO_TIMEOUT = 10.0
 DEFAULT_CACHE_MB = 150
@@ -312,6 +314,7 @@ class TTSService:
         return self.kokoro_status()
 
     MIN_VOICES_BYTES = 5_000_000
+    PIP_TIMEOUT = 600                   # s; no estouro o pip é encerrado (kill + wait)
     MIN_MODEL_BYTES = 50_000_000
 
     def _download_fixed(self, url: str, dest: Path, pct_start: int, pct_end: int, min_bytes: int = 1) -> None:
@@ -351,12 +354,17 @@ class TTSService:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
                     stdin=subprocess.DEVNULL,
-                    creationflags=NO_WINDOW,
+                    **platform_os.subprocess_kwargs(),
                 )
                 with self._lock:
                     self._install_proc = proc
                 try:
-                    _, stderr = proc.communicate(timeout=600)
+                    _, stderr = proc.communicate(timeout=self.PIP_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    proc.kill()                  # sem isso o pip seguia órfão e o close() não o achava
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        proc.wait(timeout=10)
+                    raise RuntimeError("tempo esgotado ao instalar kokoro-onnx") from None
                 finally:
                     with self._lock:
                         self._install_proc = None

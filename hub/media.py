@@ -8,13 +8,16 @@ import sys
 import tempfile
 import threading
 import time
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
 
 import pysubs2
 
-NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+from . import platform_os
+
+NO_WINDOW = platform_os.subprocess_kwargs().get("creationflags", 0)
 TEXT_SUB_CODECS = {"ass", "ssa", "subrip", "srt", "mov_text", "webvtt", "text"}
 BROWSER_VIDEO = {"h264", "vp8", "vp9"}   # AV1/HEVC são convertidos para H.264
 BROWSER_AUDIO = {"aac", "mp3", "opus", "vorbis", "flac"}
@@ -24,6 +27,7 @@ _STREAM = re.compile(
     r"Stream #0:(\d+)(?:\[0x[0-9a-fA-F]+\])?(?:\(([\w-]+)\))?: (Video|Audio|Subtitle): ([\w-]+)(.*)")
 _DURATION = re.compile(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)")
 _TITLE = re.compile(r"^\s+title\s*:\s*(.+)$")
+_CHANNELS = re.compile(r"\b(mono|stereo|2\.1|5\.1(?:\(side\))?|7\.1|\d+\s+channels)\b", re.I)
 _CHAPTER = re.compile(r"^\s+Chapter #\d+:\d+: start (-?[\d.]+), end (-?[\d.]+)")
 # "Intro"/"Outro" ficam de fora: em muitos lançamentos são cena de verdade
 _OP = re.compile(r"\b(op\d*|opening|abertura)\b", re.I)
@@ -32,16 +36,47 @@ _ED = re.compile(r"\b(ed\d*|ending|encerramento|(end )?credits)\b", re.I)
 
 def ffmpeg_exe() -> str:
     from . import paths
-    bundled = paths.bin_dir() / ("ffmpeg.exe" if sys.platform == "win32" else "ffmpeg")
+    bundled = paths.bin_dir() / ("ffmpeg.exe" if platform_os.is_windows() else "ffmpeg")
     if bundled.is_file():
         return str(bundled)
     import imageio_ffmpeg
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
+LOW_FLAGS = platform_os.subprocess_kwargs(low_priority=True).get("creationflags", 0)
+LOW_PRIORITY: ContextVar[bool] = ContextVar("aiyori_low_priority", default=False)   # ligado no pré-preparo
+_FFMPEG_JOB: ContextVar[dict | None] = ContextVar("aiyori_ffmpeg_job", default=None)
+_low_procs: set[subprocess.Popen] = set()
+_sub_locks: dict[str, threading.Lock] = {}
+
+
 def _run(args: list[str], timeout: float) -> subprocess.CompletedProcess:
-    return subprocess.run([ffmpeg_exe(), "-hide_banner", "-nostdin", *args], capture_output=True,
-                          timeout=timeout, creationflags=NO_WINDOW, stdin=subprocess.DEVNULL)
+    cmd = [ffmpeg_exe(), "-hide_banner", "-nostdin", *args]
+    if not LOW_PRIORITY.get():
+        return subprocess.run(cmd, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                              **platform_os.subprocess_kwargs())
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                            **platform_os.subprocess_kwargs(low_priority=True))
+    _low_procs.add(proc)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+        _low_procs.discard(proc)
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+def kill_low() -> None:
+    """Encerra os FFmpeg curtos (probe/legenda) do pré-preparo."""
+    for proc in list(_low_procs):
+        if proc.poll() is None:
+            proc.kill()
+
+
+def _set_normal_priority(proc: subprocess.Popen) -> None:
+    platform_os.set_normal_priority(proc)
 
 
 @dataclass
@@ -55,6 +90,12 @@ class Track:
     text: bool = False  # legenda em texto (extraível)
     ten_bit: bool = False
     odd_pix: bool = False  # 4:2:2, 4:4:4 ou RGB: perfil que o navegador não toca
+    channels: str = ""
+    audio_index: int | None = None
+
+    @property
+    def stream_index(self) -> int:
+        return self.index
 
 
 @dataclass
@@ -108,11 +149,15 @@ def parse_probe(stderr: str) -> Probe:
             chapter = None
             idx, lang, kind, codec, rest = sm.groups()
             kind = kind.lower()
+            ch_m = _CHANNELS.search(rest) if kind == "audio" else None
+            channels = ch_m.group(1).lower().replace("(side)", "") if ch_m else ""
+            audio_idx = len(pr.audio) if kind == "audio" else None
             t = Track(index=int(idx), kind=kind, codec=codec.lower(),
                       lang="" if (lang or "und") == "und" else lang,
                       default="(default)" in rest, text=codec.lower() in TEXT_SUB_CODECS,
                       ten_bit=bool(re.search(r"p10|10le|p12", rest)),
-                      odd_pix=bool(re.search(r"\b(yuvj?4(22|44|40)p|gbrp|rgb24|bgr0)", rest)))
+                      odd_pix=bool(re.search(r"\b(yuvj?4(22|44|40)p|gbrp|rgb24|bgr0)", rest)),
+                      channels=channels, audio_index=audio_idx)
             {"video": pr.video, "audio": pr.audio, "subtitle": pr.subtitles}[kind].append(t)
             last = t
             continue
@@ -132,8 +177,13 @@ def probe(path: str | Path) -> Probe:
     return parse_probe(r.stderr.decode("utf-8", "replace"))
 
 
-def extract_subtitle(path: str | Path, index: int, out_dir: Path, codec: str) -> Path:
+def extract_subtitle(path: str | Path, index: int, out_dir: Path, codec: str, timeout: int = 120) -> Path:
     """Extrai a faixa `index` como .ass (ass/ssa) ou .srt (demais textos)."""
+    with _sub_locks.setdefault(f"{out_dir}/{index}", threading.Lock()):   # player e pré-preparo não colidem
+        return _extract_subtitle(path, index, out_dir, codec, timeout)
+
+
+def _extract_subtitle(path: str | Path, index: int, out_dir: Path, codec: str, timeout: int) -> Path:
     ext = ".ass" if codec in {"ass", "ssa"} else ".srt"
     out = out_dir / f"track{index}{ext}"
     if out.exists() and out.stat().st_size > 0:
@@ -142,7 +192,7 @@ def extract_subtitle(path: str | Path, index: int, out_dir: Path, codec: str) ->
     part = out.with_suffix(out.suffix + ".part")
     args = ["-y", "-i", str(path), "-map", f"0:{index}",
             "-c:s", "copy" if ext == ".ass" else "srt", "-f", "ass" if ext == ".ass" else "srt", str(part)]
-    r = _run(args, timeout=120)
+    r = _run(args, timeout=timeout)
     if r.returncode != 0 or not part.exists():
         part.unlink(missing_ok=True)
         tail = r.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
@@ -186,6 +236,21 @@ def cues_from_subs(subs: pysubs2.SSAFile) -> list[dict]:
     return cues
 
 
+def cues_to_vtt(cues: list[dict]) -> str:
+    """WebVTT das falas guardadas (as legendas de addon chegam em SRT/ASS e são normalizadas)."""
+    def ts(sec: float) -> str:
+        ms = max(0, int(round(float(sec) * 1000)))
+        return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d}.{ms % 1000:03d}"
+
+    blocks = []
+    for c in cues:
+        text = "\n".join(line for line in str(c.get("text") or "").splitlines() if line.strip())
+        text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        if text:
+            blocks.append(f"{ts(c['start'])} --> {ts(c['end'])}\n{text}\n")
+    return "WEBVTT\n\n" + "\n".join(blocks)
+
+
 # ---- preparo para o navegador -------------------------------------------------
 COPY_CODECS = {"av1": "av1", "hevc": "hevc"}      # codec do arquivo → token de capacidade do cliente
 
@@ -202,6 +267,27 @@ def can_copy_video(v: Track | None, caps: frozenset[str] | None) -> bool:
         return False
     token = COPY_CODECS[v.codec] + ("_10" if v.ten_bit else "")
     return token in caps
+
+
+def audio_map_args(audio_index: int | None = None, *, audio_ordinal: int | None = None) -> list[str]:
+    """Argumentos ``-map`` para áudio: prefere ``0:a:<ordinal>`` quando explícito, senão ``0:<stream_index>``."""
+    if audio_ordinal is not None:
+        if isinstance(audio_ordinal, bool) or int(audio_ordinal) < 0:
+            raise ValueError("faixa de áudio inválida")
+        return ["-map", f"0:a:{audio_ordinal}"]
+    if audio_index is not None:
+        if isinstance(audio_index, bool) or int(audio_index) < 0:
+            raise ValueError("faixa de áudio inválida")
+        return ["-map", f"0:{audio_index}"]
+    return ["-map", "0:a:0?"]
+
+
+def cache_key(fid: str, audio_index: int | None, pr: Probe, mode: str = "") -> str:
+    """Chave de cache isolada por arquivo, faixa de áudio e modo de cópia de vídeo."""
+    default = pr.audio[0].index if pr.audio else None     # pedir a faixa padrão = não pedir faixa
+    # remux com vídeo copiado (AV1/HEVC) tem chave própria: nunca vira resposta para quem só toca H.264
+    copy = mode == "remux" and bool(pr.video) and pr.video[0].codec not in BROWSER_VIDEO
+    return f"{fid}-a{audio_index if audio_index not in (None, default) else 'd'}{'-cp' if copy else ''}"
 
 
 def play_mode(path: Path, pr: Probe, audio_index: int | None = None, caps: frozenset[str] | None = None) -> str:
@@ -309,6 +395,7 @@ class Progress:
 # ---- preparo + cache de vídeo -------------------------------------------------
 CACHE_FILE = re.compile(r"[0-9a-f]{20}-a(\d+|d)(-cp)?(\.part)?\.mp4")   # `-cp` = remux com vídeo copiado (AV1/HEVC)
 IN_USE_SECONDS = 120.0
+JOIN_PERCENT, JOIN_SECONDS = 80.0, 15.0      # pré-preparo quase pronto: vale esperar o MP4 em vez do HLS
 
 
 def job_view(job: dict | None) -> dict:
@@ -361,30 +448,94 @@ class PrepareJobs:
                 pass
         (self.out_dir / f"{key}.part.mp4").unlink(missing_ok=True)
 
-    def start_background(self, key: str, src: Path, mode: str, audio_index: int | None,
-                         duration: float = 0.0, source: str = "") -> dict:
-        """Pré-prepara o próximo episódio com baixa prioridade (máximo 1 job, nunca compete com preparo ativo)."""
-        out = self.out_dir / f"{key}.mp4"
+    def cancel_background(self, key: str) -> None:
+        """Cancela o job só se ele ainda for de segundo plano (o player não assumiu)."""
+        with self._lock:
+            if not key or self._bg_key != key:
+                return
+            self._bg_key = None
+        self._cancel_key(key)
+
+    def discard_slow_background(self, key: str, duration: float) -> bool:
+        """Transcode de fundo ainda longe do fim: descarta o MP4 para o player tocar já por HLS."""
         with self._lock:
             j = self.jobs.get(key)
-            if j and (j["state"] == "working" or (j["state"] == "ready" and out.exists())):
-                return dict(j)
-            if any(v.get("state") == "working" for v in self.jobs.values()):
-                return {"state": "deferred", "reason": "busy"}
-            self._bg_key = key
-        return self.start(key, src, mode, audio_index, duration=duration, source=source)
+            if self._bg_key != key or not j or j["state"] != "working" or j["mode"] != "transcode":
+                return False
+            percent = j.get("percent", 0)
+            try:
+                left = duration * (1 - percent / 100) / float(j.get("speed", "").rstrip("x"))
+            except (ValueError, ZeroDivisionError):
+                left = float("inf")                            # FFmpeg ainda não informou a velocidade
+            if percent >= JOIN_PERCENT or left <= JOIN_SECONDS:
+                return False
+        self.cancel_background(key)
+        return True
+
+    def working(self) -> bool:
+        with self._lock:
+            return any(v.get("state") == "working" for v in self.jobs.values())
+
+    def available(self, key: str, src: Path) -> bool:
+        """Já existe (ou está saindo) o MP4 desta chave: melhor que abrir outra conversão."""
+        job = self.status(key)
+        if job and job["state"] in ("working", "ready"):
+            return True
+        out = self.out_dir / f"{key}.mp4"
+        try:
+            return out.exists() and out.stat().st_mtime >= src.stat().st_mtime
+        except (OSError, AttributeError):
+            return False
+
+    def cancel_file_jobs(self, fid: str, *, except_key: str | None = None) -> int:
+        """Encerra conversões ativas de outras faixas de áudio do mesmo arquivo."""
+        prefix = f"{fid}-a"
+        with self._lock:
+            keys = [
+                k for k in set(self.jobs) | set(self._procs)
+                if k.startswith(prefix) and k != except_key
+                and (k in self._procs or (self.jobs.get(k) or {}).get("state") == "working")
+            ]
+        for k in keys:
+            self._cancel_key(k)
+        return len(keys)
+
+    def build_args(
+        self,
+        src: Path,
+        part: Path,
+        mode: str,
+        audio_index: int | None,
+        codec: str,
+        hw_dec: bool,
+        *,
+        audio_ordinal: int | None = None,
+    ) -> list[str]:
+        amap = audio_map_args(audio_index, audio_ordinal=audio_ordinal)
+        video = ["-c:v", "copy", *(["-tag:v", "hvc1"] if mode == "remux" and self._is_hevc(src) else [])] if codec == "copy" else [
+            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", *encoder_args(codec)]
+        return ["-y", *hwaccel_args(codec, hw_dec), "-i", str(src), "-map", "0:v:0", *amap, *video,
+                "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-sn", "-dn",
+                "-movflags", "+faststart", str(part)]
 
     def start(self, key: str, src: Path, mode: str, audio_index: int | None,
-              duration: float = 0.0, source: str = "") -> dict:
+              duration: float = 0.0, source: str = "", low: bool = False,
+              *, audio_ordinal: int | None = None) -> dict:
         out = self.out_dir / f"{key}.mp4"
+        drop, promote = None, None
         with self._lock:
-            bg = self._bg_key if self._bg_key and self._bg_key != key else None
-            if bg is None and self._bg_key == key:
-                pass
-            elif bg:
+            if not low and self._bg_key:
+                if self._bg_key == key:
+                    promote = self._procs.get(key)       # join: o player assume o job em andamento
+                else:
+                    drop = self._bg_key
                 self._bg_key = None
-        if bg:
-            self._cancel_key(bg)
+        if drop:
+            self._cancel_key(drop)
+        if not low and "-a" in key:
+            self.cancel_file_jobs(key.split("-a", 1)[0], except_key=key)
+        if promote:
+            _set_normal_priority(promote)
         with self._lock:
             j = self.jobs.get(key)
             if j and (j["state"] == "working" or (j["state"] == "ready" and out.exists())):
@@ -394,20 +545,28 @@ class PrepareJobs:
                 self.jobs[key] = {**base, "state": "ready", "percent": 100, "encoder": ""}
                 self._hold(key)
                 return dict(self.jobs[key])
-            self.jobs[key] = {**base, "state": "working", "percent": 0,
-                              "encoder": ENCODER_LABELS["copy"] if mode == "remux" else ""}
-            snapshot = dict(self.jobs[key])
-        threading.Thread(target=self._work, args=(key, src, out, mode, audio_index, duration), daemon=True).start()
+            if low:
+                self._bg_key = key
+            job = self.jobs[key] = {**base, "state": "working", "percent": 0,
+                                    "encoder": ENCODER_LABELS["copy"] if mode == "remux" else ""}
+            snapshot = dict(job)
+        threading.Thread(
+            target=self._work,
+            args=(key, src, out, mode, audio_index, duration, audio_ordinal),
+            daemon=True,
+        ).start()
         return snapshot
 
-    def _update(self, key: str, **fields) -> None:
+    def _update(self, key: str, job: dict | None = None, **fields) -> None:
         with self._lock:
-            if key in self.jobs:
+            if key in self.jobs and (job is None or self.jobs[key] is job):
                 self.jobs[key].update(fields)
 
-    def _work(self, key: str, src: Path, out: Path, mode: str, audio_index: int | None, duration: float) -> None:
+    def _work(self, key: str, src: Path, out: Path, mode: str, audio_index: int | None,
+              duration: float, audio_ordinal: int | None = None) -> None:
         part = out.with_suffix(".part.mp4")
-        amap = ["-map", f"0:{audio_index}"] if audio_index is not None else ["-map", "0:a:0?"]
+        with self._lock:
+            job = self.jobs.get(key)
         try:
             self.out_dir.mkdir(parents=True, exist_ok=True)
             duration = duration or probe(src).duration
@@ -416,26 +575,33 @@ class PrepareJobs:
             else:
                 attempts = encode_attempts(detect_encoder(self.preference()))
             for n, (codec, hw_dec) in enumerate(attempts):
-                self._update(key, encoder=ENCODER_LABELS[codec], percent=0, speed="")
-                video = ["-c:v", "copy", *(["-tag:v", "hvc1"] if self._is_hevc(src) else [])] if codec == "copy" else [
-                    "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", *encoder_args(codec)]
-                args = ["-y", *hwaccel_args(codec, hw_dec), "-i", str(src), "-map", "0:v:0", *amap, *video,
-                        "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-sn", "-dn",
-                        "-movflags", "+faststart", str(part)]
+                self._update(key, job, encoder=ENCODER_LABELS[codec], percent=0, speed="")
+                args = self.build_args(src, part, mode, audio_index, codec, hw_dec, audio_ordinal=audio_ordinal)
                 try:
-                    self._ffmpeg(key, args, duration)
+                    token = _FFMPEG_JOB.set(job)
+                    try:
+                        self._ffmpeg(key, args, duration)
+                    finally:
+                        _FFMPEG_JOB.reset(token)
                     break
                 except Exception:
                     part.unlink(missing_ok=True)
-                    if n + 1 >= len(attempts) or self._closed:   # GPU recusou este arquivo → próxima etapa da cascata
+                    # GPU recusou este arquivo → próxima etapa da cascata (nunca depois de um cancelamento)
+                    if n + 1 >= len(attempts) or self._closed or self.jobs.get(key) is not job:
                         raise
-            os.replace(part, out)
+            with self._lock:
+                if self._closed or self.jobs.get(key) is not job:
+                    part.unlink(missing_ok=True)
+                    return
+                os.replace(part, out)
             result = {"state": "ready", "percent": 100}
         except Exception as e:  # noqa: BLE001 — estado vai para a UI
             part.unlink(missing_ok=True)
             msg = str(e).replace(str(src), src.name).replace(str(part), part.name)
             result = {"state": "error", "error": msg[:300]}
         with self._lock:
+            if self.jobs.get(key) is not job:                      # cancelado: não mexe no job que veio depois
+                return
             if result["state"] == "ready":
                 self._hold(key)
             if key in self.jobs:
@@ -451,22 +617,42 @@ class PrepareJobs:
             return False
         return bool(pr.video and pr.video[0].codec == "hevc")
 
-    def _ffmpeg(self, key: str, args: list[str], duration: float, timeout: float = 6 * 3600) -> None:
+    def _ffmpeg(self, key: str, args: list[str], duration: float, timeout: float = 6 * 3600,
+                *, job: dict | None = None) -> None:
         """Roda o FFmpeg publicando o progresso; stderr vai para arquivo para o pipe nunca travar."""
+        if job is None:
+            job = _FFMPEG_JOB.get()
+        with self._lock:
+            if self._closed or key not in self.jobs or (job is not None and self.jobs.get(key) is not job):
+                raise RuntimeError("cancelado")
         progress = Progress(duration)
         with tempfile.TemporaryFile() as err:
             proc = subprocess.Popen(
                 [ffmpeg_exe(), "-hide_banner", "-nostdin", "-v", "error", "-nostats", "-progress", "pipe:1", *args],
-                stdout=subprocess.PIPE, stderr=err, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+                stdout=subprocess.PIPE, stderr=err, stdin=subprocess.DEVNULL,
+                **platform_os.subprocess_kwargs(low_priority=(key == self._bg_key)))
+            stale = False
             with self._lock:
-                self._procs[key] = proc
+                if self._closed or key not in self.jobs or (job is not None and self.jobs.get(key) is not job):
+                    stale = True
+                    proc.kill()
+                else:
+                    self._procs[key] = proc
+            if stale:
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    pass
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                raise RuntimeError("cancelado")
             killer = threading.Timer(timeout, proc.kill)
             killer.daemon = True
             killer.start()
             try:
                 for raw in proc.stdout:
                     progress.feed(raw.decode("utf-8", "replace"))
-                    self._update(key, percent=progress.percent, speed=progress.speed)
+                    self._update(key, job, percent=progress.percent, speed=progress.speed)
                 code = proc.wait()
             finally:
                 killer.cancel()
@@ -475,7 +661,8 @@ class PrepareJobs:
                     proc.wait()
                 proc.stdout.close()
                 with self._lock:
-                    self._procs.pop(key, None)
+                    if self._procs.get(key) is proc:
+                        self._procs.pop(key, None)
             if code != 0:
                 err.seek(0)
                 lines = err.read().decode("utf-8", "replace").strip().splitlines()
@@ -487,7 +674,12 @@ class PrepareJobs:
         with self._lock:
             procs = list(self._procs.values())
         for p in procs:
-            p.kill()
+            try:
+                p.kill()
+                p.wait(timeout=3)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        kill_low()
 
     # ---- cache ----------------------------------------------------------------
     def _hold(self, key: str) -> None:
@@ -523,6 +715,14 @@ class PrepareJobs:
         key = path.name.split(".")[0]
         job = self.jobs.get(key)
         return bool(job and job["state"] == "working") or self._held.get(key, 0) > time.monotonic()
+
+    def file_in_use(self, fid: str) -> bool:
+        """Conversão ativa ou lease de reprodução para algum áudio deste arquivo."""
+        now = time.monotonic()
+        with self._lock:
+            prefix = f"{fid}-a"
+            return (any(k.startswith(prefix) and until > now for k, until in self._held.items())
+                    or any(k.startswith(prefix) and j["state"] == "working" for k, j in self.jobs.items()))
 
     def _delete(self, path: Path) -> bool:
         try:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import secrets
 import shutil
@@ -12,10 +13,10 @@ from pathlib import Path
 
 import httpx
 
-from .. import config as cfgmod
+from .. import config as cfgmod, platform_os
 
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-INSTALL_HINT = r"aria2c não encontrado. Rode: venv\Scripts\python.exe tools\instalar_aria2.py (ou 1_Instalar.bat /aria2)"
+NO_WINDOW = platform_os.subprocess_kwargs().get("creationflags", 0)
+INSTALL_HINT = r"aria2c não encontrado. Rode: venv\Scripts\python.exe tools\instalar_aria2.py (ou 1_Instalar.bat)"
 
 
 class Aria2Error(Exception):
@@ -32,7 +33,7 @@ READ_ONLY = ("aria2.tellStatus", "aria2.getFiles", "aria2.getVersion", "aria2.ge
 
 def find_aria2() -> Path | None:
     from .. import paths
-    name = "aria2c.exe" if os.name == "nt" else "aria2c"
+    name = "aria2c.exe" if platform_os.is_windows() else "aria2c"
     for candidate in (paths.bin_dir() / name, cfgmod.ROOT / "bin" / name):
         if candidate.is_file():
             return candidate
@@ -87,6 +88,9 @@ class Aria2RPC:
     async def pause(self, gid: str):
         return await self.call("aria2.forcePause", gid)
 
+    async def pause_gid(self, gid: str):
+        return await self.call("aria2.pause", gid)
+
     async def unpause(self, gid: str):
         return await self.call("aria2.unpause", gid)
 
@@ -130,13 +134,17 @@ class Aria2Process:
         port, secret = free_port(), secrets.token_hex(16)
         args = [str(self.exe), "--enable-rpc=true", "--rpc-listen-all=false", f"--rpc-listen-port={port}",
                 f"--rpc-secret={secret}", "--rpc-allow-origin-all=false", "--bt-save-metadata=true",
-                "--pause-metadata=true", "--seed-time=0", "--continue=true", "--file-allocation=none",
-                "--max-concurrent-downloads=3", "--follow-torrent=true", "--auto-file-renaming=false",
-                "--allow-overwrite=false", "--console-log-level=warn", "--summary-interval=0", "--enable-color=false",
-                f"--log={log_path}", "--log-level=warn",
+                "--bt-load-saved-metadata=true", "--pause-metadata=true", "--seed-time=0", "--continue=true",
+                "--file-allocation=none", "--max-concurrent-downloads=5", "--follow-torrent=true",
+                "--auto-file-renaming=false", "--allow-overwrite=false", "--enable-dht=true",
+                "--bt-enable-lpd=true", "--enable-peer-exchange=true",
+                f"--dht-file-path={self.work_dir / 'dht.dat'}", "--dht-entry-point=router.bittorrent.com:6881",
+                "--bt-prioritize-piece=head=10M,tail=10M", "--console-log-level=warn", "--summary-interval=0",
+                "--enable-color=false", f"--log={log_path}", "--log-level=warn",
                 f"--dir={self.work_dir}", f"--stop-with-process={os.getpid()}"]
         self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, creationflags=NO_WINDOW, cwd=str(self.work_dir))
+                                     stderr=subprocess.DEVNULL, cwd=str(self.work_dir),
+                                     **platform_os.subprocess_kwargs())
         rpc = Aria2RPC(f"http://127.0.0.1:{port}/jsonrpc", secret)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
@@ -171,4 +179,6 @@ class Aria2Process:
                 await asyncio.to_thread(self.proc.wait, 3)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                    await asyncio.to_thread(self.proc.wait, 2)
             self.proc = None

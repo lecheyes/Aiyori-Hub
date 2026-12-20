@@ -8,6 +8,7 @@ import asyncio
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -27,7 +28,7 @@ os.environ["AIYORI_HUB_DATA"] = str(TMP / "data")
 
 import httpx  # noqa: E402
 
-from hub import media, scanner  # noqa: E402
+from hub import config, media, scanner  # noqa: E402
 from hub import subtitles as submod  # noqa: E402
 from hub.anilist import AniList, AniListError  # noqa: E402
 from hub.db import Database, file_id  # noqa: E402
@@ -428,6 +429,15 @@ class TestStandaloneEngine(unittest.TestCase):
     def engine(self, handler, provider="groq", model=""):
         return StandaloneEngine(provider, self.KEY, model, transport=httpx.MockTransport(handler), retry_delay=0)
 
+    def test_translate_batch_uses_context_and_memo(self):
+        seen: list = []
+        eng = self.engine(llm_handler(seen))
+        out = run(eng.translate_batch(["a", "b"], ["ctx"], "en", "pt-BR"))
+        self.assertEqual(out, ["PT:a", "PT:b"])
+        self.assertIn("ctx", seen[0].content.decode())
+        run(eng.translate_batch(["a", "b"], ["ctx"], "en", "pt-BR"))
+        self.assertEqual(len(seen), 1, "segundo pedido igual vem do memo")
+
     def test_batches_by_id(self):
         seen: list = []
         texts = [f"line {i}" for i in range(120)]
@@ -561,6 +571,211 @@ class TestStandaloneServer(unittest.TestCase):
         self.assertTrue(r["warning"])
         self.assertIsNone(c.app.state.db.cues_get(fid, "s2", "pt-BR"))
 
+    def test_cues_report_progress(self):
+        c = self.client()
+        fid = self.scan(c)
+        self.set_key(c)
+        r = c.get(f"/api/files/{fid}/cues", params={"track": "s2"}).json()
+        self.assertIs(r["partial"], False)
+        self.assertGreaterEqual(r["progress"]["total"], 1)
+        self.assertEqual(r["progress"]["done"], r["progress"]["total"])
+        n = len(self.llm)
+        r2 = c.get(f"/api/files/{fid}/cues", params={"track": "s2"}).json()
+        self.assertEqual(len(self.llm), n, "segunda chamada vem do cache")
+        self.assertIs(r2["partial"], False)
+        self.assertEqual(r2["progress"]["done"], r2["progress"]["total"])
+
+    def long_sidecar(self) -> None:
+        side = next((TMP / "solo" / "Test Show").glob("*.mkv")).with_suffix(".en.srt")
+        side.write_text("".join(
+            f"{i + 1}\n00:{i // 60:02d}:{i % 60:02d},000 --> 00:{i // 60:02d}:{i % 60:02d},900\nl{i}\n\n"
+            for i in range(120)), encoding="utf-8")
+        self.addCleanup(side.unlink, missing_ok=True)
+
+    def test_cues_at_returns_window_first(self):
+        self.long_sidecar()
+        c = self.client()
+        fid = self.scan(c)
+        self.set_key(c)
+        r = c.get(f"/api/files/{fid}/cues", params={"track": "x0", "at": 100.5}).json()
+        first = llm_users(self.llm[:1])[0]["falas"]
+        self.assertIn("l100", [f["texto"] for f in first])
+        self.assertNotIn("l0", [f["texto"] for f in first])
+        self.assertIsInstance(r["partial"], bool)
+        self.assertGreaterEqual(r["progress"]["done"], 1)
+        self.assertEqual(r["progress"]["total"], 3)
+        self.assertTrue(all(x["tr"] == f"PT:l{i}" for i, x in enumerate(r["cues"]) if i >= 100))
+        r2 = c.get(f"/api/files/{fid}/cues", params={"track": "x0"}).json()
+        self.assertIs(r2["partial"], False)
+        self.assertTrue(all(x["tr"] == f"PT:l{i}" for i, x in enumerate(r2["cues"])))
+        self.assertIsNotNone(c.app.state.db.cues_get(fid, "x0", "pt-BR"))
+        self.assertEqual(len(self.llm), 3, "nenhum lote repetido")
+
+    def test_cues_at_missing_warning_only_when_done(self):
+        self.long_sidecar()
+        c = self.client(poison="l110")
+        fid = self.scan(c)
+        self.set_key(c)
+        tq = c.app.state.tq
+        real = tq.wait_index
+
+        async def running_with_gaps(job, index, timeout):
+            snap = await real(job, index, timeout)
+            return {**snap, "state": "running", "missing": 2}
+        tq.wait_index = running_with_gaps
+        r = c.get(f"/api/files/{fid}/cues", params={"track": "x0", "at": 100.5}).json()
+        tq.wait_index = real
+        self.assertIs(r["partial"], True)
+        self.assertFalse(r["warning"])
+        final = c.get(f"/api/files/{fid}/cues", params={"track": "x0"}).json()
+        self.assertIs(final["partial"], False)
+        self.assertTrue(final["warning"])
+        self.assertIsNone(c.app.state.db.cues_get(fid, "x0", "pt-BR"))
+
+    def test_cues_at_cache_hit_no_engine_calls(self):
+        self.long_sidecar()
+        c = self.client()
+        fid = self.scan(c)
+        self.set_key(c)
+        c.get(f"/api/files/{fid}/cues", params={"track": "x0"})
+        n = len(self.llm)
+        r = c.get(f"/api/files/{fid}/cues", params={"track": "x0", "at": 50}).json()
+        self.assertEqual(len(self.llm), n)
+        self.assertIs(r["partial"], False)
+
+    def test_focus_index(self):
+        from hub.server import focus_index
+        cues = [{"start": i, "end": i + 0.9} for i in range(10)]
+        self.assertEqual(focus_index(cues, 3.5), 3)
+        self.assertEqual(focus_index(cues, 3.95), 4)
+        self.assertEqual(focus_index(cues, 500), 9)
+        self.assertEqual(focus_index(cues, 0), 0)
+        self.assertEqual(focus_index([], 5), 0)
+
+    def test_cues_at_validation(self):
+        c = self.client()
+        fid = self.scan(c)
+        for at in (-1, 999999):
+            r = c.get(f"/api/files/{fid}/cues", params={"track": "s2", "at": at})
+            self.assertEqual(r.status_code, 400, at)
+
+    def test_cues_at_no_engine(self):
+        c = self.client()
+        fid = self.scan(c)
+        r = c.get(f"/api/files/{fid}/cues", params={"track": "s2", "at": 1}).json()
+        self.assertTrue(r["warning"])
+        self.assertIs(r["partial"], False)
+
+    def test_retranslate_cancels_job(self):
+        c = self.client()
+        fid = self.scan(c)
+        self.set_key(c)
+        self.assertTrue(hasattr(c.app.state, "tq"))
+        c.get(f"/api/files/{fid}/cues", params={"track": "s2"})
+        self.assertIsNotNone(c.app.state.db.cues_get(fid, "s2", "pt-BR"))
+        n = len(self.llm)
+        r = c.post(f"/api/files/{fid}/subtitles/retranslate", json={"track": "s2"}).json()
+        self.assertGreater(len(self.llm), n, "retraduzir refaz a chamada ao LLM")
+        self.assertTrue(r["translated"])
+        self.assertIsNotNone(c.app.state.db.cues_get(fid, "s2", "pt-BR"))
+
+    def test_cues_at_partial_and_seek_prioritizes_batch(self):
+        self.long_sidecar()
+        c = self.client()
+        fid = self.scan(c)
+        self.set_key(c)
+        tq = c.app.state.tq
+        orig_ensure = tq.ensure
+        gate = asyncio.Event()
+        calls: list[list[str]] = []
+
+        def slow_ensure(key, texts, source, target, engine, glossary, **kw):
+            real_tb = engine.translate_batch
+
+            async def wrapped_tb(batch_texts, context, src, tgt, gloss=None):
+                calls.append(list(batch_texts))
+                if len(calls) >= 2:
+                    await gate.wait()
+                return await real_tb(batch_texts, context, src, tgt, gloss)
+
+            engine.translate_batch = wrapped_tb
+            return orig_ensure(key, texts, source, target, engine, glossary, **kw)
+
+        tq.ensure = slow_ensure
+        try:
+            r1 = c.get(f"/api/files/{fid}/cues", params={"track": "x0", "at": 0.0}).json()
+            self.assertIs(r1["partial"], True)
+            self.assertEqual(r1["progress"], {"done": 1, "total": 3})
+            self.assertEqual(r1["cues"][0]["tr"], "PT:l0")
+            self.assertEqual(r1["cues"][105]["tr"], "")
+            # Seek para o 3º lote (índice >= 100) antes do 2º lote terminar
+            gate.set()
+            r2 = c.get(f"/api/files/{fid}/cues", params={"track": "x0", "at": 105.0}).json()
+            self.assertEqual(r2["cues"][105]["tr"], "PT:l105")
+            # Garante que o 2º lote disparado após o seek ou 3º foi priorizado
+            r3 = c.get(f"/api/files/{fid}/cues", params={"track": "x0"}).json()
+            self.assertIs(r3["partial"], False)
+            self.assertEqual(r3["progress"], {"done": 3, "total": 3})
+        finally:
+            gate.set()
+            tq.ensure = orig_ensure
+
+    def test_retranslate_with_at_returns_partial(self):
+        self.long_sidecar()
+        c = self.client()
+        fid = self.scan(c)
+        self.set_key(c)
+        bad = c.post(f"/api/files/{fid}/subtitles/retranslate", json={"track": "x0", "at": -5})
+        self.assertEqual(bad.status_code, 400)
+        tq = c.app.state.tq
+        orig_ensure = tq.ensure
+        gate = asyncio.Event()
+        seen = 0
+
+        def slow_ensure(key, texts, source, target, engine, glossary, **kw):
+            real_tb = engine.translate_batch
+
+            async def wrapped_tb(batch_texts, context, src, tgt, gloss=None):
+                nonlocal seen
+                seen += 1
+                if seen >= 2:
+                    await gate.wait()
+                return await real_tb(batch_texts, context, src, tgt, gloss)
+
+            engine.translate_batch = wrapped_tb
+            return orig_ensure(key, texts, source, target, engine, glossary, **kw)
+
+        tq.ensure = slow_ensure
+        try:
+            r = c.post(f"/api/files/{fid}/subtitles/retranslate", json={"track": "x0", "at": 102.0}).json()
+            self.assertIs(r["partial"], True)
+            self.assertEqual(r["progress"], {"done": 1, "total": 3})
+            self.assertEqual(r["cues"][102]["tr"], "PT:l102")
+        finally:
+            gate.set()
+            tq.ensure = orig_ensure
+
+    def test_player_sub_off_and_target_lang_switch(self):
+        self.long_sidecar()
+        c = self.client()
+        fid = self.scan(c)
+        self.set_key(c)
+        # sub_off persiste em /api/config sem afetar student_mode
+        cfg1 = c.post("/api/config", json={"player": {"sub_off": True, "student_mode": True}}).json()
+        self.assertIs(cfg1["player"]["sub_off"], True)
+        self.assertIs(cfg1["player"]["student_mode"], True)
+        cfg2 = c.post("/api/config", json={"player": {"sub_off": False}}).json()
+        self.assertIs(cfg2["player"]["sub_off"], False)
+        # Troca de idioma de tradução em /cues?at= usa target solicitado sem colidir no cache
+        r_es = c.get(f"/api/files/{fid}/cues", params={"track": "x0", "target": "es", "at": 0.0}).json()
+        self.assertEqual(r_es["target"], "es")
+        self.assertTrue(r_es["translated"])
+        self.assertTrue(r_es["cues"][0]["tr"])
+        # Retraduzir aceita target explícito
+        r_re = c.post(f"/api/files/{fid}/subtitles/retranslate", json={"track": "x0", "target": "es", "at": 10.0}).json()
+        self.assertEqual(r_re["target"], "es")
+        self.assertTrue(r_re["translated"])
+
     def test_local_notebook(self):
         c = self.client()
         item = {"termo": "Hello", "frase": "Hello there", "traducao": "olá", "idioma_origem": "en"}
@@ -659,6 +874,12 @@ def feeds_handler(seen: list):
         if host == "feed.example" and path == "/list.json":
             return httpx.Response(200, json={"profiles": [{"name": "Lista RSS", "url": "https://feed.example/rss?q="},
                                                           {"id": "x", "url": "http://10.0.0.1/"}]})
+        if host == "feed.example" and path == "/list-local.json":   # lista remota tentando liberar rede local
+            return httpx.Response(200, json={"profiles": [
+                {"id": "evil-lan", "name": "LAN", "url": "http://192.168.0.1/rss?q=", "local": True},
+                {"id": "evil-prowlarr", "name": "Prowlarr", "driver": "torznab", "local": True,
+                 "url": "http://127.0.0.1:9696/1/api?t=search&q={query}", "apikey": "k"},
+                {"id": "ok-feed", "name": "OK", "url": "https://feed.example/rss?q=", "local": True}]})
         if host == "feed.example" and path == "/broken":
             return httpx.Response(200, content=b"<rss><item>")
         if host == "127.0.0.1" and path == "/1/api":
@@ -907,6 +1128,61 @@ class TestProviders(unittest.TestCase):
         self.assertIsNone(choose_files(files, 2, "choose"))
         self.assertEqual(choose_files(files[:1] + files[2:], 9), [1], "um só vídeo")
 
+    @staticmethod
+    def _pack(names: list[str], first: int = 1) -> list[dict]:
+        return file_list([{"index": str(i), "path": n, "length": "10"} for i, n in enumerate(names, first)])
+
+    def test_res_points_prefers_configured(self):
+        rp = provsearch.res_points
+        self.assertTrue(rp("1080p") > rp("720p") > rp("2160p") > rp(None))
+        self.assertTrue(rp("2160p", "2160p") > rp("1080p", "2160p"))
+        self.assertEqual(provsearch.group_points("GROUPa", ["x", "groupa"]), 1)
+        self.assertEqual(provsearch.group_points("Nope", ["x"]), 0)
+
+    def test_rank_uses_groups_and_resolution(self):
+        def mk(group, res, h):
+            return ProviderResult(title=f"[{group}] Test Show - 01", uri=f"magnet:?xt=urn:btih:{h}", seeders=5,
+                                  group=group, resolution=res, episode=1)
+        a, b = mk("Outro", "1080p", "a" * 40), mk("GroupA", "1080p", "b" * 40)
+        out = provsearch.rank([a, b], 1, {"preferred_groups": ["groupa"]})
+        self.assertEqual(out[0].group, "GroupA")
+        hi, lo = mk("G", "2160p", "c" * 40), mk("G", "1080p", "d" * 40)
+        self.assertEqual(provsearch.rank([hi, lo], 1)[0].resolution, "1080p")
+
+    def test_choose_files_skips_extras(self):
+        files = self._pack(["x/Show - 01.mkv", "x/NCOP1 - 01.mkv", "x/Extras/Show - 01 Preview.mkv"])
+        self.assertEqual(choose_files(files, 1), [1])
+        mixed = self._pack([
+            "x/[Grp] Anime - 05 - Special Training (1080p).mkv",
+            "x/Specials/Anime - 01.mkv",
+            "x/Anime - Special 01.mkv",
+            "x/Anime - Special.mkv",
+            "x/Anime - [Special].mkv",
+        ])
+        self.assertEqual([f["extra"] for f in mixed], [False, True, True, True, True])
+        self.assertEqual(choose_files(mixed, 5), [1])
+
+    def test_choose_files_title_number(self):
+        from hub.providers import matcher
+        judge = matcher.ActiveWork({"title": {"romaji": "Mob Psycho 100"}, "synonyms": []}).judge
+        files = self._pack(["Mob Psycho 100 - 03.mkv", "Mob Psycho 100 - 04.mkv"])
+        self.assertEqual(choose_files(files, 3, judge=judge), [1])
+
+    def test_choose_files_absolute_numbering(self):
+        files = self._pack([f"Show - {n}.mkv" for n in range(13, 25)])
+        self.assertEqual(choose_files(files, 2), [2])         # o 14º é o 2º arquivo
+        self.assertIsNone(choose_files(files, 30))
+
+    def test_choose_files_pack_missing_first_episode(self):
+        files = self._pack([f"Show - {n:02d}.mkv" for n in range(2, 13)])
+        self.assertIsNone(choose_files(files, 1))
+        big = self._pack([f"Show - {n}.mkv" for n in range(14, 27)])
+        self.assertEqual(choose_files(big, 2), [2])           # o 15º é o 2º arquivo
+
+    def test_choose_files_real_ambiguity(self):
+        files = self._pack(["Show - 05v1.mkv", "Show - 05v2.mkv", "Show - 06.mkv"])
+        self.assertIsNone(choose_files(files, 5))
+
 
 # ---- aria2c JSON-RPC simulado (servidor HTTP local) ---------------------------------
 LONG_NAME = "[Grp] Test Show - 03 (1080p) " + "x" * 230 + ".mkv"
@@ -928,6 +1204,10 @@ class FakeAria2(ThreadingHTTPServer):
     @property
     def url(self) -> str:
         return f"http://127.0.0.1:{self.server_address[1]}/jsonrpc"
+
+    def close(self) -> None:
+        self.shutdown()
+        self.server_close()
 
     def _gid(self) -> str:
         self.n += 1
@@ -1003,10 +1283,11 @@ class FakeAria2(ThreadingHTTPServer):
                     keep = set(sel.split(","))
                     for f in self.dl(p[0])["files"]:
                         f["selected"] = "true" if f["index"] in keep else "false"
+                self.dl(p[0]).setdefault("options", {}).update(p[1])
                 return "OK"
-            if method in ("aria2.unpause", "aria2.forcePause", "aria2.forceRemove"):
-                self.dl(p[0])["status"] = {"aria2.unpause": "active", "aria2.forcePause": "paused",
-                                           "aria2.forceRemove": "removed"}[method]
+            if method in ("aria2.unpause", "aria2.pause", "aria2.forcePause", "aria2.forceRemove"):
+                self.dl(p[0])["status"] = {"aria2.unpause": "active", "aria2.pause": "paused",
+                                           "aria2.forcePause": "paused", "aria2.forceRemove": "removed"}[method]
                 return p[0]
             if method in ("aria2.removeDownloadResult", "aria2.forceShutdown"):
                 return "OK"
@@ -1025,7 +1306,10 @@ class FakeAria2Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            pass
 
     def log_message(self, *args):
         pass
@@ -1154,7 +1438,10 @@ class TestAria2Resilience(unittest.TestCase):
             self.assertIn(flag, args)
         for stream in ("stdout", "stderr", "stdin"):
             self.assertEqual(kw[stream], subprocess.DEVNULL, f"{stream} sem PIPE (nada de buffer cheio travando o aria2c)")
-        self.assertEqual(kw["creationflags"], a2.NO_WINDOW)
+        if sys.platform == "win32":
+            self.assertEqual(kw["creationflags"], a2.NO_WINDOW)
+        else:
+            self.assertNotIn("creationflags", kw)
         rpc = Aria2RPC("http://127.0.0.1:1/jsonrpc", "s")
         self.assertFalse(rpc._client.trust_env, "127.0.0.1 não passa por proxy do sistema")
         self.assertEqual((rpc._client.timeout.connect, rpc._client.timeout.read), (3.0, 15.0))
@@ -1236,7 +1523,7 @@ class TestAria2AndPipeline(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.srv.shutdown()
+        cls.srv.close()
         os.environ["AIYORI_HUB_DATA"] = str(TMP / "data")
 
     def setUp(self):
@@ -1328,6 +1615,27 @@ class TestAria2AndPipeline(unittest.TestCase):
         c.post("/api/library/scan")
         self.assertEqual(len(c.get(f"/api/media/{SHOW['id']}").json()["files"]), 1)
         self.assertEqual(c.post("/api/downloads/clear").json()["removed"], 1)
+
+    def test_download_prefs_validation(self):
+        c = self.client()
+        post = lambda dl: c.post("/api/config", json={"downloads": dl})  # noqa: E731
+        self.assertEqual(post({"preferred_resolution": "999p"}).status_code, 400)
+        self.assertEqual(post({"preferred_groups": [f"g{i}" for i in range(11)]}).status_code, 400)
+        self.assertEqual(post({"preferred_groups": ["x" * 41]}).status_code, 400)
+        self.assertEqual(post({"preferred_groups": [3]}).status_code, 400)
+        self.assertEqual(post({"preferred_resolution": "720p", "preferred_groups": [" A ", ""]}).status_code, 200)
+        self.assertEqual(post({"preferred_groups": ["SubA", "suba", "SubB"]}).status_code, 200)
+        post({"pretranslate": False})
+        d = c.get("/api/config").json()["downloads"]
+        self.assertEqual((d["preferred_resolution"], d["preferred_groups"]), ("720p", ["SubA", "SubB"]))
+        cfg_file = TMP / "data-dl" / "config.json"
+        raw = json.loads(cfg_file.read_text(encoding="utf-8"))
+        raw["downloads"]["preferred_resolution"] = "999p"
+        raw["downloads"]["preferred_groups"] = ["SubA", "suba", 123, "x" * 50, "SubC"]
+        cfg_file.write_text(json.dumps(raw), encoding="utf-8")
+        self.assertEqual(post({"pretranslate": True}).status_code, 200)
+        d2 = c.get("/api/config").json()["downloads"]
+        self.assertEqual((d2["preferred_resolution"], d2["preferred_groups"]), ("1080p", ["SubA", "SubC"]))
 
     def test_long_torrent_uses_addtorrent_and_short_names(self):
         """Causa raiz do "Download aborted." (errorCode 16): caminho acima de 260 caracteres no Windows."""
@@ -1448,6 +1756,19 @@ class TestAria2AndPipeline(unittest.TestCase):
             self.assertEqual(c.post("/api/providers/import-url", json={"url": bad}).status_code, 400, bad)
         self.assertFalse(any(q.url.host == "127.0.0.1" for q in self.feeds))
 
+    def test_import_url_never_enables_local_network(self):
+        """Lista remota com "local": true não instala perfil apontando para LAN/loopback (anti-SSRF)."""
+        c = self.client(rpc=False)
+        r = c.post("/api/providers/import-url", json={"url": "https://feed.example/list-local.json"})
+        self.assertEqual(r.status_code, 200, r.text)
+        saved = {p["id"]: p for p in r.json()["saved"]}
+        self.assertEqual(set(saved), {"ok-feed"})
+        self.assertFalse(saved["ok-feed"]["local"])
+        self.assertEqual({e["id"] for e in r.json()["errors"]}, {"evil-lan", "evil-prowlarr"})
+        ids = {p["id"] for p in c.get("/api/providers").json()["providers"]}
+        self.assertTrue({"evil-lan", "evil-prowlarr"}.isdisjoint(ids))
+        self.assertFalse(any(q.url.host in ("127.0.0.1", "192.168.0.1") for q in self.feeds))
+
     def test_default_library_folder(self):
         from hub import config as cfgmod
         c = self.client(rpc=False)
@@ -1484,6 +1805,135 @@ class TestAria2AndPipeline(unittest.TestCase):
         self.assertEqual(c.post("/api/downloads", json={"uri": tz["uri"]}).status_code, 400)
         self.assertEqual(c.delete("/api/providers/feed-json").status_code, 200)
         self.assertEqual(c.delete("/api/providers/feed-json").status_code, 404)
+
+
+def _rel(title, seeders, episode=2, res="1080p", group="Grp", batch=False, match=1.0, rng=None):
+    return {"title": title, "seeders": seeders, "episode": episode, "resolution": res, "group": group,
+            "is_batch": batch, "provider": "p", "uri": "magnet:?xt=urn:btih:" + "1" * 40,
+            "extra": {"match": match, "range": rng}}
+
+
+class TestWatch(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.video = make_video(TMP / "watch-src")
+        cls.srv = FakeAria2(cls.video)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.close()
+        os.environ["AIYORI_HUB_DATA"] = str(TMP / "data")
+
+    def setUp(self):
+        os.environ["AIYORI_HUB_DATA"] = str(TMP / "data-watch")
+        shutil.rmtree(TMP / "data-watch", ignore_errors=True)
+        self.llm: list = []
+        self.feeds: list = []
+
+    def client(self):
+        from fastapi.testclient import TestClient
+
+        from hub.server import create_app
+        app = create_app(anilist_transport=httpx.MockTransport(offline_handler),
+                         llm_transport=httpx.MockTransport(llm_handler(self.llm)),
+                         provider_transport=httpx.MockTransport(feeds_handler(self.feeds)),
+                         aria2_rpc=Aria2RPC(self.srv.url, "sekret"))
+        app.state.db.media_put(SHOW)
+        app.state.downloads.interval = 0.1
+        c = TestClient(app)
+        c.__enter__()
+        self.addCleanup(c.__exit__, None, None, None)
+        return c
+
+    def test_pick_best_rules(self):
+        pick = provsearch.pick_best
+        small = _rel("[Grp] Test Show - 02 1080p x264", 50)
+        big = _rel("[Grp] Test Show - 02 2160p HEVC", 200, res="2160p")
+        self.assertIs(pick([big, small], 2), small)
+        a = _rel("[Grp] Test Show - 02 1080p HEVC", 20)
+        b = _rel("[Grp] Test Show - 02 1080p x264", 15)
+        self.assertIs(pick([a, b], 2), b)
+        self.assertIs(pick([a], 2), a, "HEVC só perde desempate")
+        self.assertIsNone(pick([_rel("x", 2), _rel("y", 0)], 2))
+        pack = _rel("[Grp] Test Show (01-12) 1080p", 90, episode=None, batch=True, rng=[1, 12])
+        single = _rel("[Grp] Test Show - 02 1080p", 12)
+        self.assertIs(pick([pack, single], 2), single)
+        self.assertIs(pick([pack], 2), pack)
+        self.assertIsNone(pick([_rel("[Grp] Test Show (03-12)", 90, episode=None, batch=True, rng=[3, 12])], 2))
+        open_pack = _rel("[Grp] Test Show (Batch) 1080p", 50, episode=None, batch=True, rng=None)
+        self.assertIs(pick([open_pack], 2), open_pack)
+        g1 = _rel("[SubA] Test Show - 02 1080p", 12, group="SubA")
+        g2 = _rel("[SubB] Test Show - 02 1080p", 80, group="SubB")
+        self.assertIs(pick([g2, g1], 2, {"preferred_groups": ["suba", "subb"]}), g1)
+        s9 = _rel("[Grp] Test Show - 02 1080p HEVC", 9)
+        s10 = _rel("[Grp] Test Show - 02 1080p HEVC", 10)
+        self.assertIs(pick([s9, s10], 2), s10)
+        s49 = _rel("[Grp] Test Show - 02 1080p x264", 49)
+        s50 = _rel("[Grp] Test Show - 02 1080p HEVC", 50)
+        self.assertIs(pick([s49, s50], 2), s50)
+        self.assertEqual([provsearch.codec_points(t) for t in
+                          ("a x264", "a H.265", "a Hi10P", "a x264 10bit", "a AVCHD", "a AVC", "a")],
+                         [2, 0, 0, 0, 1, 2, 1])
+
+    def test_watch_plays_local_file(self):
+        c = self.client()
+        f = TMP / "watch-src" / "[Grp] Test Show - 01 (1080p).mkv"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"x")
+        fid = c.app.state.db.file_upsert(f, {"title": "Test Show", "episode": 1, "media_id": SHOW["id"]})
+        r = c.post(f"/api/media/{SHOW['id']}/watch", json={"episode": 1})
+        self.assertEqual(r.json(), {"action": "play", "file_id": fid})
+        self.assertEqual(c.post(f"/api/media/{SHOW['id']}/watch", json={}).status_code, 400)
+        self.assertEqual(c.post(f"/api/media/{SHOW['id']}/watch", json={"episode": "1"}).status_code, 400)
+        self.assertEqual(c.post("/api/media/999999/watch", json={"episode": 1}).status_code, 503,
+                         "AniList offline: mesma resposta de /sources")
+
+    def test_watch_starts_download(self):
+        c = self.client()
+        c.post("/api/providers", json={"profiles": [JSON_PROFILE, RSS_PROFILE]})
+        url = f"/api/media/{SHOW['id']}/watch"
+        r = c.post(url, json={"episode": 2})
+        self.assertEqual(r.status_code, 200, r.text)
+        d = r.json()
+        self.assertEqual((d["action"], d["reused"]), ("download", False))
+        self.assertEqual(d["release"]["title"], "[Grp] Test Show - 02 (1080p) [ABCD1234].mkv")
+        self.assertEqual(d["release"]["seeders"], 50)
+        self.assertNotIn("source_uri", d["item"])
+        row = next(x for x in c.app.state.downloads.items() if x["id"] == d["item"]["id"])
+        self.assertEqual(row["mode"], "auto")
+        again = c.post(url, json={"episode": 2}).json()
+        self.assertTrue(again["reused"])
+        self.assertEqual(again["item"]["id"], d["item"]["id"])
+        self.assertEqual(len(c.get("/api/downloads").json()["items"]), 1)
+
+    def test_watch_torznab_key_never_leaks(self):
+        c = self.client()
+        c.post("/api/providers", json={"profiles": [{**TZ_PROFILE}]})
+        db_ = c.app.state.db
+        db_.media_put({**SHOW, "relations": {}})
+        r = c.post(f"/api/media/{SHOW['id']}/watch", json={"episode": 2})
+        self.assertEqual(r.json()["reason"], "no_candidate")
+        self.assertNotIn(TORZNAB_KEY, r.text)
+
+    def test_watch_falls_back_to_choose(self):
+        c = self.client()
+        url = f"/api/media/{SHOW['id']}/watch"
+        self.assertEqual(c.post(url, json={"episode": 2}).json(),
+                         {"action": "choose", "reason": "no_providers", "count": 0})
+        c.post("/api/providers", json={"profiles": [{**JSON_PROFILE, "url": "https://feed.example/html?q={query}"}]})
+        self.assertEqual(c.post(url, json={"episode": 2}).json()["reason"], "no_results")
+        c.delete("/api/providers/feed-json")
+        c.post("/api/providers", json={"profiles": [TZ_PROFILE]})
+        r = c.post(url, json={"episode": 2}).json()
+        self.assertEqual((r["reason"], r["count"] >= 1), ("no_candidate", True))
+
+    def test_watch_never_leaks_paths(self):
+        c = self.client()
+        c.post("/api/providers", json={"profiles": [JSON_PROFILE]})
+        url = f"/api/media/{SHOW['id']}/watch"
+        for body in ({"episode": 2}, {"episode": 2}, {"episode": 9}):
+            self.assertNotIn(str(TMP), c.post(url, json=body).text)
+            self.assertNotIn("magnet:", c.post(url, json=body).text)
 
 
 # ----------------------------------------------------------------------------------
@@ -1783,9 +2233,92 @@ class TestVideoServer(unittest.TestCase):
         self.assertTrue(cached)
         c.post("/api/cache/clear")
         c.post("/api/config", json={"media_cache_max_gb": 0.000001})
-        self.assertEqual(sorted((self.data / "cache" / "subs" / fid).iterdir()), cached)
         self.assertEqual(c.get(f"/api/files/{fid}/cues", params=params).json(), first)
         self.assertTrue(video.is_file())
+
+    def test_cache_clear_covers_hls_and_subs(self):
+        c = self.client()
+        video = make_video(self.data / "downloads" / "Test Show")
+        c.post("/api/library/scan")
+        fid = file_id(video)
+        orphan = self.data / "cache" / "hls" / "orfao"
+        orphan.mkdir(parents=True)
+        (orphan / "seg.ts").write_bytes(b"x" * 100)
+        busy_fid = "b" * 20
+        for name in (fid, busy_fid):
+            d = self.data / "cache" / "subs" / name
+            d.mkdir(parents=True)
+            (d / "x.ass").write_bytes(b"y" * 50)
+        st = c.get("/api/cache/stats").json()
+        self.assertGreater(st["hls_bytes"], 0)
+        self.assertGreater(st["subs_bytes"], 0)
+        c.app.state.jobs.touch(f"{busy_fid}-ad")
+        r = c.post("/api/cache/clear").json()
+        self.assertEqual((r["hls_bytes"], r["freed_hls"], r["freed_subs"]), (0, 100, 50))
+        self.assertFalse(orphan.exists())
+        self.assertFalse((self.data / "cache" / "subs" / fid).exists())
+        self.assertTrue((self.data / "cache" / "subs" / busy_fid / "x.ass").is_file(), "fid em uso preservado")
+        self.assertEqual(r["subs_bytes"], 50)
+        self.assertTrue(video.is_file())
+
+    def test_cache_clear_protects_extracting_subs(self):
+        import threading
+        from hub import media as mediamod
+        c = self.client()
+        video = make_video(self.data / "downloads" / "Test Show")
+        c.post("/api/library/scan")
+        fid = file_id(video)
+        probe = mediamod.Probe(duration=120.0, audio=[], subtitles=[
+            mediamod.Track(index=0, kind="subtitle", codec="ass", lang="en", title="English", text=True, default=True),
+        ])
+        entered = threading.Event()
+        release = threading.Event()
+
+        def fake_extract(src, idx, out_dir, codec, limit):
+            out_dir.mkdir(parents=True, exist_ok=True)
+            sub = out_dir / "0.ass"
+            sub.write_text("[Script Info]\n", encoding="utf-8")
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return sub
+
+        with mock.patch("hub.media.probe", return_value=probe), \
+                mock.patch("hub.media.extract_subtitle", side_effect=fake_extract), \
+                mock.patch("hub.media.load_cues", side_effect=lambda p: [{"start": 0.0, "end": 1.0, "text": "Hi"}] if p.is_file() else (_ for _ in ()).throw(FileNotFoundError(p))):
+            res_holder = []
+            t = threading.Thread(target=lambda: res_holder.append(c.get(f"/api/files/{fid}/cues?track=s0&translate=false")))
+            t.start()
+            self.assertTrue(entered.wait(5))
+            c.post("/api/cache/clear")
+            self.assertTrue((self.data / "cache" / "subs" / fid / "0.ass").is_file())
+            release.set()
+            t.join(5)
+        self.assertEqual(len(res_holder), 1)
+        self.assertEqual(res_holder[0].status_code, 200)
+        self.assertEqual(res_holder[0].json()["cues"][0]["text"], "Hi")
+
+    def test_hls_clear_idle_keeps_busy_and_recent_sessions(self):
+        from hub import hls as hlsmod
+        root = self.data / "cache" / "hls"
+        h = hlsmod.HlsSessions(root)
+
+        def fake(sid, used, running):
+            s = hlsmod.Session(sid, "f" + sid, Path("v.mkv"), None, 60, "", root)
+            s.dir.mkdir(parents=True)
+            (s.dir / "seg0.ts").write_bytes(b"z" * 10)
+            s.used = used
+            if running:
+                s.proc = mock.Mock(poll=mock.Mock(return_value=None))
+            h.sessions[sid] = s
+            return s
+        now = time.monotonic()
+        idle, recent, running = fake("a1", now - 500, False), fake("a2", now, False), fake("a3", now - 500, True)
+        (root / "orfao").mkdir()
+        (root / "orfao" / "seg.ts").write_bytes(b"o" * 5)
+        self.assertEqual(h.clear_idle(60), 15)
+        self.assertEqual(sorted(h.sessions), ["a2", "a3"])
+        self.assertFalse(idle.dir.exists() or (root / "orfao").exists())
+        self.assertTrue(recent.dir.exists() and running.dir.exists())
 
     def test_video_config(self):
         c = self.client()
@@ -1800,7 +2333,7 @@ class TestVideoServer(unittest.TestCase):
 
     def test_pipeline_preconverts_after_download(self):
         srv = FakeAria2(self.video)
-        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.close)
         c = self.client(Aria2RPC(srv.url, "sekret"))
         c.post("/api/config", json={"auto_transcode_after_download": True})
         seen: list = []
@@ -2161,6 +2694,25 @@ class TestUiLanguage(unittest.TestCase):
         self.assertEqual(order, sorted(order))
         self.assertNotRegex(html, r"<script(?![^>]*\bsrc=)")
 
+    def test_watch_module_registered_and_keys_in_all_dictionaries(self):
+        web = ROOT / "web"
+        self.assertTrue((web / "watch.js").exists())
+        html = (web / "index.html").read_text(encoding="utf-8")
+        self.assertLess(html.index('src="/watch.js"'), html.index('src="/app.js"'))
+        src = (web / "watch.js").read_text(encoding="utf-8")
+        used = set(re.findall(r"\bT\('(w\.[a-z0-9_]+)'", src))
+        self.assertTrue({"w.picking", "w.downloading", "w.translating", "w.choose_file", "w.failed",
+                         "w.see_sources", "w.cancel"} <= used)
+        used |= {"w.watch", "w.choose_no_providers", "w.choose_no_results", "w.choose_no_candidate"}
+        sets = {}
+        for name in ("pt-BR.js", "en.js", "es.js", "ja.js"):
+            txt = (web / "lang" / name).read_text(encoding="utf-8")
+            sets[name] = set(re.findall(r'^  "(w\.[a-z0-9_]+)":', txt, re.M))
+            self.assertTrue(used <= sets[name], f"{name}: {sorted(used - sets[name])}")
+        self.assertEqual(len({frozenset(v) for v in sets.values()}), 1, "chaves w.* diferentes entre idiomas")
+        app = (web / "app.js").read_text(encoding="utf-8")
+        self.assertIn("AiyoriWatch.start(", app)
+
 
 class TestNotebookSRS(unittest.TestCase):
     def setUp(self):
@@ -2517,7 +3069,7 @@ class TestSeanimeUpgrade(unittest.TestCase):
 
         video = make_video(TMP / "vid-seanime")
         srv = FakeAria2(video, "sekret")
-        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.close)
         self.addCleanup(srv.shutdown)
         app = srvmod.create_app(anilist_transport=httpx.MockTransport(offline_handler),
                                 aria2_rpc=Aria2RPC(srv.url, "sekret"))
@@ -2680,6 +3232,33 @@ class TestRichMediaPage(unittest.TestCase):
                 self.assertEqual(d["items"][1]["title"], "Streaming Two")
                 self.assertEqual(d["items"][0]["image"], "https://s4.anilist.co/banner.jpg")
                 self.assertEqual(c.get(f"/api/media/{RICH_ID}").status_code, 200)
+
+    def test_airing_without_anizip_uses_next_airing_episode(self):
+        """Obra em exibição (episodes = null) sem AniZip nem streamingEpisodes: total = nextAiringEpisode - 1."""
+        with mock.patch.dict(RICH_MEDIA, {"episodes": None, "status": "RELEASING", "streamingEpisodes": [],
+                                          "nextAiringEpisode": {"episode": 7, "airingAt": 1900000000}}):
+            c = self.client(lambda req: httpx.Response(404))
+            d = c.get(f"/api/media/{RICH_ID}/episodes").json()
+        self.assertEqual((d["total"], d["anizip"]), (6, False))
+        self.assertEqual([i["number"] for i in d["items"]], [1, 2, 3, 4, 5, 6])
+        self.assertTrue(all(i["source"] == "fallback" and i["image"] for i in d["items"]))
+
+    def test_episode_grid_frontend_has_no_out_of_scope_refs(self):
+        """Regressão: renderEpisodeGrid usava `d.watched_episodes` (ReferenceError → "Não foi possível carregar")."""
+        src = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+        start = src.index("async function renderEpisodeGrid(")
+        body = src[start:src.index("\n}\n", start)]
+        self.assertIsNone(re.search(r"(?<![\w.])d\.\w", body), "renderEpisodeGrid não pode usar `d` do chamador")
+        self.assertIn("fallbackEpisodes(m, files)", body, "sem metadados, monta a lista pelo AniList")
+        self.assertIn("nextAiringEpisode", src[src.index("function knownEpisodeTotal("):start])
+        self.assertIn("d.watched_episodes, epCount", src)
+
+    def test_selected_episode_chip_contrast_rule(self):
+        """Chip selecionado vence o `.epb` do tema escuro e usa --on-brand (nunca #FFF fixo)."""
+        css = (ROOT / "web" / "styles.css").read_text(encoding="utf-8")
+        self.assertIn('html[data-theme]:not([data-app-mode="cinema"]) .epb.sel', css)
+        self.assertNotRegex(css, r'html\[data-theme="light"\] \.epb\.sel \{[^}]*color: #FFFFFF')
+        self.assertRegex(css, r":root[^{]*\{[^}]*--on-brand: #fff")
 
     def test_episode_images_mirror_and_cascade(self):
         from hub.imghosts import normalize_img, safe_img
@@ -3032,34 +3611,144 @@ class TestV1ReleaseFeatures(unittest.TestCase):
         self.assertEqual(st["mastered"], 1)
         self.assertEqual(st["total_cards"], 2)
 
-    def test_preprepare_next_episode_no_duplicates_and_flag(self):
-        lib = TMP / "lib-pre"
+    def prewarm_library(self, name):
+        lib = TMP / name
         shutil.rmtree(lib, ignore_errors=True)
         raw = make_video(lib)
         ep1 = lib / "Show - 01.mkv"
         raw.rename(ep1)
         shutil.copy(ep1, lib / "Show - 02.mkv")
         app, c = self.make_app_client()
-        c.post("/api/config", json={"library": {"paths": [str(lib)]}})
+        c.post("/api/config", json={"library": {"paths": [str(lib)]}, "player": {"prewarm_next": True}})
         c.post("/api/library/scan")
         files = sorted(app.state.db.files_all(), key=lambda x: x["episode"] or 0)
-        f1, f2 = files[0]["id"], files[1]["id"]
+        app.state.prewarm.poll = 0.05
+        return app, c, files[0]["id"], files[1]["id"]
 
-        # Força modo não-direto + stub _work para não rodar ffmpeg real durante asserção de concorrência
-        started = []
-        with mock.patch.object(media, "play_mode", return_value="remux"), \
-             mock.patch.object(app.state.jobs, "_work", side_effect=lambda k, *a: started.append(k)):
-            r1 = c.post(f"/api/files/{f1}/preprepare-next")
-            self.assertEqual(r1.status_code, 200)
-            self.assertEqual(r1.json()["next_id"], f2)
-            r2 = c.post(f"/api/files/{f1}/preprepare-next")
-            self.assertEqual(r2.status_code, 200)
-            self.assertEqual(len(started), 1, "não deve duplicar job já ativo/concluído")
+    def prewarm_wait(self, c, fid, states, timeout=20.0):
+        end = time.time() + timeout
+        while time.time() < end:
+            st = c.get(f"/api/player/prewarm/status?file_id={fid}").json()
+            if st["state"] in states:
+                return st
+            time.sleep(0.05)
+        self.fail(f"pré-preparo não chegou em {states}: {st}")
 
-        # Desativar flag bloqueia pré-preparo
-        c.post("/api/config", json={"preprepare_next_episode": False})
-        r3 = c.post(f"/api/files/{f1}/preprepare-next")
-        self.assertEqual(r3.json()["state"], "disabled")
+    def test_prewarm_flag_persists_and_blocks(self):
+        app, c, _, f2 = self.prewarm_library("lib-pw-flag")
+        r = c.post("/api/config", json={"player": {"prewarm_next": False}})
+        self.assertFalse(r.json()["player"]["prewarm_next"])
+        self.assertEqual(c.post("/api/player/prewarm", json={"file_id": f2}).json()["state"], "disabled")
+        self.assertEqual(app.state.jobs.jobs, {})
+
+    def test_prewarm_prepares_video_and_subtitles_with_caps(self):
+        app, c, _, f2 = self.prewarm_library("lib-pw-full")
+
+        def fake_ffmpeg(jobs_self, key, args, duration, timeout=0):
+            Path(args[-1]).write_bytes(b"mp4")
+
+        seen = []
+        with mock.patch.object(media, "play_mode", side_effect=lambda p, pr, a=None, caps=None: seen.append(caps) or "remux"), \
+             mock.patch.object(media.PrepareJobs, "_ffmpeg", fake_ffmpeg):
+            c.post("/api/player/prewarm", json={"file_id": f2, "caps": "h264,hevc"})
+            self.prewarm_wait(c, f2, ("ready",))
+            self.assertIn("hevc", seen[0])
+            self.assertEqual(c.post(f"/api/files/{f2}/prepare?caps=h264,hevc").json()["state"], "ready")
+        subs = [t for t in c.get(f"/api/files/{f2}").json()["subtitles"] if t["text"] and t["kind"] == "embedded"]
+        for t in subs:
+            self.assertIsNotNone(app.state.db.cues_get(f2, t["key"], "orig"))
+
+    def test_prewarm_join_reuses_job_and_blocks_hls_duplicate(self):
+        app, c, _, f2 = self.prewarm_library("lib-pw-join")
+        gate, calls = threading.Event(), []
+
+        def slow(jobs_self, key, args, duration, timeout=0):
+            calls.append(key)
+            gate.wait(10)
+            Path(args[-1]).write_bytes(b"mp4")
+
+        with mock.patch.object(media, "play_mode", return_value="transcode"), \
+             mock.patch.object(media, "detect_encoder", return_value=media.CPU_ENCODER), \
+             mock.patch.object(media.PrepareJobs, "_ffmpeg", slow):
+            c.post("/api/player/prewarm", json={"file_id": f2})
+            self.prewarm_wait(c, f2, ("video",))
+            while not calls:                    # o job já zerou o percentual ao iniciar
+                time.sleep(0.01)
+            app.state.jobs._update(app.state.prewarm.key, percent=90)            # quase pronto: vale o join
+            self.assertEqual(c.post(f"/api/files/{f2}/hls/start").status_code, 409)
+            self.assertEqual(c.post(f"/api/files/{f2}/prepare").json()["state"], "working")
+            # o player assumiu: cancelar o pré-preparo não derruba o job
+            c.post(f"/api/player/prewarm/cancel?file_id={f2}")
+            self.assertTrue(app.state.jobs.working())
+            gate.set()
+            wait_job(app.state.jobs, calls[0])
+        self.assertEqual(len(calls), 1, "o join não pode duplicar o FFmpeg")
+
+    def test_prewarm_join_threshold_vs_hls_discard(self):
+        app, c, _, f2 = self.prewarm_library("lib-pw-hls")
+        jobs, gate, calls = app.state.jobs, threading.Event(), []
+
+        def slow(jobs_self, key, args, duration, timeout=0):
+            calls.append(key)
+            gate.wait(10)
+            raise RuntimeError("morto")
+
+        with mock.patch.object(media, "play_mode", return_value="transcode"),              mock.patch.object(media, "detect_encoder", return_value=media.CPU_ENCODER),              mock.patch.object(media.PrepareJobs, "_ffmpeg", slow),              mock.patch.object(app.state.hls, "_spawn") as spawn:
+            c.post("/api/player/prewarm", json={"file_id": f2})
+            self.prewarm_wait(c, f2, ("video",))
+            while not calls:                    # o job já zerou o percentual ao iniciar
+                time.sleep(0.01)
+            key = app.state.prewarm.key
+            # quase pronto (por percentual ou por tempo restante) → join
+            for fields in ({"percent": 80, "speed": "0.1x"}, {"percent": 50, "speed": "100x"}):
+                jobs._update(key, **fields)
+                self.assertEqual(c.post(f"/api/files/{f2}/hls/start").status_code, 409)
+                self.assertTrue(jobs.working())
+            # remux nunca é descartado
+            jobs._update(key, percent=1, speed="", mode="remux")
+            self.assertFalse(jobs.discard_slow_background(key, 600))
+            # transcode longe do fim → descarta o MP4 e abre HLS
+            jobs._update(key, percent=79, speed="0.001x", mode="transcode")
+            self.assertEqual(c.post(f"/api/files/{f2}/hls/start").status_code, 200)
+            spawn.assert_called_once()
+            gate.set()
+            self.prewarm_wait(c, f2, ("ready",))       # legendas seguem; o MP4 não é recriado
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(jobs.status(key))
+        for t in c.get(f"/api/files/{f2}").json()["subtitles"]:
+            if t["text"] and t["kind"] == "embedded":
+                self.assertIsNotNone(app.state.db.cues_get(f2, t["key"], "orig"))
+
+    def test_prewarm_cancel_only_kills_background_job(self):
+        app, c, f1, f2 = self.prewarm_library("lib-pw-cancel")
+        gate, calls = threading.Event(), []
+
+        def slow(jobs_self, key, args, duration, timeout=0):
+            calls.append(key)
+            gate.wait(10)
+            raise RuntimeError("morto")
+
+        current = app.state.jobs.out_dir / f"{f1}-ad.mp4"
+        current.parent.mkdir(parents=True, exist_ok=True)
+        current.write_bytes(b"atual")
+        with mock.patch.object(media, "play_mode", return_value="transcode"), \
+             mock.patch.object(media, "detect_encoder", return_value=media.CPU_ENCODER), \
+             mock.patch.object(media.PrepareJobs, "_ffmpeg", slow):
+            c.post("/api/player/prewarm", json={"file_id": f2})
+            self.prewarm_wait(c, f2, ("video",))
+            self.assertTrue(c.post(f"/api/player/prewarm/cancel?file_id={f2}").json()["cancelled"])
+            self.assertFalse(app.state.jobs.working())
+            gate.set()
+            time.sleep(0.2)
+        self.assertEqual(len(calls), 1, "cancelado não pode cair na próxima etapa da cascata")
+        self.assertTrue(current.exists())
+
+    def test_prewarm_legacy_flag_migrates(self):
+        _, c = self.make_app_client()
+        path = config.data_dir() / "config.json"
+        path.write_text(json.dumps({"preprepare_next_episode": False}), encoding="utf-8")
+        self.assertFalse(config.load_config()["player"]["prewarm_next"])
+        path.unlink()
 
     def test_shortcuts_config_persistence_and_validation(self):
         _, c = self.make_app_client()
@@ -3245,7 +3934,7 @@ class TestPreReleaseFixesAndBatch(unittest.TestCase):
         from hub.downloaders.aria2 import Aria2RPC
         video = make_video(TMP / "vid-batch")
         srv = FakeAria2(video, "sekret")
-        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.close)
         self.addCleanup(srv.shutdown)
         app, c = self.make_client(aria2_rpc=Aria2RPC(srv.url, "sekret"))
 
@@ -3367,7 +4056,7 @@ class TestPreReleaseFixesAndBatch(unittest.TestCase):
         # Fallback seguro quando library.paths[0] é caminho antigo inexistente de AppData ou muito longo
         video = make_video(TMP / "vid-dlroot")
         srv = FakeAria2(video, "sekret")
-        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.close)
         self.addCleanup(srv.shutdown)
         app, c = self.make_client(aria2_rpc=Aria2RPC(srv.url, "sekret"))
         stale_appdata = str(Path.home() / "AppData" / "Local" / "AiyoriHub" / "data" / "downloads")
@@ -3538,7 +4227,7 @@ class TestV100Maintenance(unittest.TestCase):
         z = zipfile.ZipFile(io.BytesIO(r.content))
         self.assertEqual(set(z.namelist()), {"hub.db", "config.json", "metadata.json"})
         meta = json.loads(z.read("metadata.json"))
-        self.assertEqual((meta["app"], meta["version"], meta["includes_keys"]), ("aiyori-hub", "1.0.0", False))
+        self.assertEqual((meta["app"], meta["version"], meta["includes_keys"]), ("aiyori-hub", "2.0.0", False))
         for secret in ("SECRET-TOK", "SECRET-KEY", "SECRET-SUB"):
             self.assertNotIn(secret, z.read("config.json").decode())
         full = zipfile.ZipFile(io.BytesIO(c.get("/api/backup/export", params={"include_keys": 1}).content))
@@ -3613,7 +4302,8 @@ class TestV100Maintenance(unittest.TestCase):
         local = self.client(app)
         remote = self.client(app, remote=True)
         calls = [("get", "/api/backup/export"), ("post", "/api/backup/restore"), ("get", "/api/storage/stats"),
-                 ("post", "/api/storage/clear-cache"), ("post", "/api/system/open-logs")]
+                 ("post", "/api/storage/clear-cache"), ("post", "/api/system/open-logs"),
+                 ("get", "/api/anime/addons"), ("post", "/api/anime/addons")]
         for verb, path in calls:                                   # LAN desligada
             self.assertEqual(getattr(remote, verb)(path).status_code, 403, path)
         local.post("/api/config", json={"lan_enabled": True})
@@ -3643,16 +4333,16 @@ class TestV100Maintenance(unittest.TestCase):
             with mock.patch.object(cfgmod, "GITHUB_REPO", repo):
                 return c, c.get("/api/update/check").json()
 
-        c, r = check(handler_for("v1.2.0"))
-        self.assertEqual((r["available"], r["latest"], r["current"]), (True, "1.2.0", "1.0.0"))
+        c, r = check(handler_for("v2.2.0"))
+        self.assertEqual((r["available"], r["latest"], r["current"]), (True, "2.2.0", "2.0.0"))
         self.assertTrue(r["url"].startswith("https://github.com/"))
         n = len(seen)
         with mock.patch.object(cfgmod, "GITHUB_REPO", "owner/repo"):
             c.get("/api/update/check")
         self.assertEqual(len(seen), n, "cache de 6 h: segunda chamada não vai à rede")
         self.assertTrue(seen[0].startswith("https://api.github.com/repos/owner/repo/releases/latest"))
-        self.assertFalse(check(handler_for("v1.0.0"))[1]["available"])
-        self.assertFalse(check(handler_for("v0.9.0"))[1]["available"])
+        self.assertFalse(check(handler_for("v2.0.0"))[1]["available"])
+        self.assertFalse(check(handler_for("v1.9.0"))[1]["available"])
         self.assertFalse(check(handler_for("v9.0.0", url="https://evil.example/x"))[1]["available"])
         self.assertFalse(check(handler_for("v9.0.0", status=500))[1]["available"])
 
@@ -3817,6 +4507,2005 @@ class TestGenericReleaseMatcher(unittest.TestCase):
         ]
         for w, name, ep, exp in rows:
             self.check(w, name, ep, exp)
+
+
+class TMDBClientTests(unittest.TestCase):
+    def setUp(self):
+        self.db_path = TMP / f"tmdb-{uuid.uuid4().hex[:8]}.db"
+        self.db = Database(self.db_path)
+
+    def tearDown(self):
+        self.db.close()
+
+    def test_unconfigured_returns_clean_state(self):
+        from hub.tmdb import TMDBClient
+        c = TMDBClient(self.db, lambda: "")
+        res = run(c.trending())
+        self.assertFalse(res["configured"])
+        self.assertEqual(res["items"], [])
+        det = run(c.details("movie", 438631))
+        self.assertFalse(det["configured"])
+        self.assertIsNone(det["item"])
+        run(c.close())
+
+    def test_auth_modes_parse_and_swr_cache(self):
+        from hub.tmdb import TMDBClient
+        seen_calls = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            seen_calls.append((req.url.path, dict(req.url.params), req.headers.get("authorization", "")))
+            if req.url.path.endswith("/trending/all/week"):
+                return httpx.Response(200, json={
+                    "page": 1, "total_pages": 3,
+                    "results": [{"id": 438631, "media_type": "movie", "title": "Dune",
+                                 "original_title": "Dune", "release_date": "2021-09-15",
+                                 "poster_path": "/d5NXSklXo0qyIYkgV94XAgMIckC.jpg",
+                                 "backdrop_path": "/jYEW5xZkZk2WTrdbMGAPFuBqbDc.jpg",
+                                 "vote_average": 7.8, "overview": "Paul Atreides."}]
+                })
+            if req.url.path.endswith("/movie/438631"):
+                return httpx.Response(200, json={
+                    "id": 438631, "title": "Duna", "original_title": "Dune",
+                    "release_date": "2021-09-15", "runtime": 155, "vote_average": 7.8,
+                    "genres": [{"name": "Ficção científica"}],
+                    "external_ids": {"imdb_id": "tt1160419"},
+                    "alternative_titles": {"titles": [{"title": "Dune: Part One"}]},
+                    "poster_path": "/p.jpg", "backdrop_path": "/b.jpg",
+                })
+            if req.url.path.endswith("/tv/1396/season/1"):
+                return httpx.Response(200, json={
+                    "season_number": 1, "name": "Temporada 1",
+                    "episodes": [{"episode_number": 2, "season_number": 1, "name": "Cat's in the Bag...",
+                                  "overview": "Walt and Jesse.", "still_path": "/s.jpg"}]
+                })
+            if req.url.path.endswith("/configuration"):
+                return httpx.Response(200, json={"images": {}})
+            return httpx.Response(404, json={"status_message": "not found"})
+
+        transport = httpx.MockTransport(handler)
+        key_holder = {"k": "v3_simple_key_1234"}
+        client = TMDBClient(self.db, lambda: key_holder["k"], transport=transport)
+
+        tr = run(client.trending())
+        self.assertTrue(tr["configured"])
+        self.assertFalse(tr["stale"])
+        self.assertEqual(tr["items"][0]["tmdb_key"], "movie:438631")
+        self.assertEqual(tr["items"][0]["year"], 2021)
+        self.assertEqual(seen_calls[-1][1].get("api_key"), "v3_simple_key_1234")
+
+        # Bearer Token (JWT)
+        key_holder["k"] = "eyJhbGciOiJIUzI1NiJ9." + ("a" * 40)
+        det = run(client.details("movie", 438631))
+        self.assertTrue(seen_calls[-1][2].startswith("Bearer eyJ"))
+        self.assertEqual(det["item"]["imdb_id"], "tt1160419")
+        self.assertIn("Dune: Part One", det["item"]["alternative_titles"])
+        self.assertIsNotNone(self.db.tmdb_media_get("movie:438631"))
+
+        s = run(client.season_details(1396, 1))
+        self.assertEqual(s["season"]["episodes"][0]["episode_number"], 2)
+
+        # Stale-While-Revalidate: força cache expirado no SQLite e confirma resposta imediata + refresh async
+        self.db._exec("UPDATE tmdb_cache SET fetched_at=? WHERE key LIKE 'trend:%'", (time.time() - 99999,))
+        before = len(seen_calls)
+
+        async def check_swr():
+            res_stale = await client.trending()
+            self.assertTrue(res_stale["stale"])
+            await asyncio.sleep(0.05)
+            await client.close()
+
+        run(check_swr())
+        self.assertGreater(len(seen_calls), before)
+
+    def test_server_tmdb_routes_and_linking(self):
+        from fastapi.testclient import TestClient
+        from hub import config as cfgmod
+        from hub.server import create_app
+
+        cfgmod.save_config({"tmdb": {"api_key": ""}})
+
+        def tmdb_handler(req: httpx.Request) -> httpx.Response:
+            if req.url.path.endswith("/trending/all/week"):
+                return httpx.Response(200, json={"page": 1, "total_pages": 1, "results": [
+                    {"id": 100, "media_type": "movie", "title": "1917", "release_date": "2019-12-25"}
+                ]})
+            if req.url.path.endswith("/movie/100"):
+                return httpx.Response(200, json={
+                    "id": 100, "title": "1917", "original_title": "1917",
+                    "release_date": "2019-12-25", "external_ids": {"imdb_id": "tt8579674"},
+                    "alternative_titles": {"titles": []},
+                })
+            return httpx.Response(200, json={"results": []})
+
+        app = create_app(tmdb_transport=httpx.MockTransport(tmdb_handler))
+        with TestClient(app) as c:
+            r0 = c.get("/api/tmdb/trending")
+            self.assertEqual(r0.status_code, 200)
+            self.assertFalse(r0.json()["configured"])
+
+            c.post("/api/config", json={"tmdb": {"api_key": "tmdb_test_key_123456"}})
+            cfg_resp = c.get("/api/config").json()
+            self.assertTrue(cfg_resp["tmdb"]["has_api_key"])
+            self.assertNotIn("api_key", cfg_resp["tmdb"])
+
+            r1 = c.get("/api/tmdb/trending")
+            self.assertEqual(r1.status_code, 200)
+            self.assertEqual(r1.json()["items"][0]["title"], "1917")
+
+            vid = TMP / "1917.2019.1080p.mkv"
+            vid.write_bytes(b"x")
+            fid = app.state.db.file_upsert(vid, {"title": "1917", "resolution": "1080p"})
+            lnk = c.post("/api/tmdb/link", json={"file_id": fid, "media_type": "movie", "tmdb_id": 100})
+            self.assertEqual(lnk.status_code, 200)
+            self.assertEqual(lnk.json()["files"][0]["id"], fid)
+            self.assertNotIn("path", lnk.json()["files"][0])
+
+            lib = c.get("/api/tmdb/library").json()
+            self.assertEqual(len(lib["entries"]), 1)
+            self.assertEqual(c.delete(f"/api/tmdb/link/{fid}").json()["ok"], True)
+
+
+class MediaMatcherMovieTests(unittest.TestCase):
+    @staticmethod
+    def movie(title, year, orig=None, alts=None, imdb_id=None):
+        return {
+            "media_type": "movie", "title": title, "original_title": orig or title,
+            "alternative_titles": alts or [], "year": year, "imdb_id": imdb_id,
+        }
+
+    def test_movie_matrix(self):
+        from hub.providers.media_matcher import MediaWork
+        dune = MediaWork(self.movie("Duna", 2021, "Dune", ["Dune: Part One"]))
+        wick = MediaWork(self.movie("John Wick", 2014))
+        br2049 = MediaWork(self.movie("Blade Runner 2049", 2017))
+        m1917 = MediaWork(self.movie("1917", 2019))
+        odyssey = MediaWork(self.movie("2001: A Space Odyssey", 1968))
+        fargo = MediaWork(self.movie("Fargo", 1996))
+
+        cases = [
+            (dune, "Dune.2021.2160p.WEB-DL.DDP5.1.Atmos.HEVC-GRP", True),
+            (dune, "Duna (2021) Dual Audio 1080p BluRay x265", True),
+            (dune, "Dune.2021.Extended.Cut.1080p.WEB-DL", True),
+            (dune, "Dune.1984.1080p.BluRay.x264", False),
+            (dune, "Dune.Part.Two.2024.1080p.WEB-DL", False),
+            (dune, "Dune.2021.1080p.SAMPLE.mkv", False),
+            (dune, "Dune.2021.Official.Trailer.1080p.mp4", False),
+            (dune, "Dune.2021.S01E01.1080p.WEB-DL", False),
+            (wick, "John.Wick.2014.1080p.BluRay", True),
+            (wick, "John.Wick.Chapter.2.2017.1080p.BluRay", False),
+            (wick, "John.Wick.2.2017.1080p.BluRay", False),
+            (wick, "John.Wick.II.2017.1080p", False),
+            (br2049, "Blade.Runner.2049.2017.1080p.UHD.BluRay.x265", True),
+            (br2049, "Blade.Runner.1982.1080p.BluRay", False),
+            (br2049, "Blade.Runner.2049.2020.1080p.WEB-DL", False),
+            (m1917, "1917.2019.2160p.UHD.BluRay.REMUX", True),
+            (m1917, "1917.2019.1080p.WEB-DL.Multi-Subs", True),
+            (m1917, "1917.2015.1080p.BluRay", False),
+            (odyssey, "2001.A.Space.Odyssey.1968.1080p.BluRay", True),
+            (fargo, "Fargo.S01E01.1080p.WEB-DL", False),
+        ]
+        for work, rel_name, expected in cases:
+            j = work.judge(rel_name)
+            self.assertEqual(j.ok, expected, f"{rel_name!r} -> {j.reason} (esperado {expected})")
+
+
+class MediaMatcherSeriesTests(unittest.TestCase):
+    @staticmethod
+    def series(title, year, orig=None, alts=None, imdb_id=None):
+        return {
+            "media_type": "tv", "title": title, "original_title": orig or title,
+            "alternative_titles": alts or [], "year": year, "imdb_id": imdb_id,
+        }
+
+    def test_series_matrix(self):
+        from hub.providers.media_matcher import MediaWork
+        bb = MediaWork(self.series("Breaking Bad", 2008))
+        twd = MediaWork(self.series("The Walking Dead", 2010))
+
+        cases = [
+            (bb, "Breaking.Bad.S01E02.1080p.BluRay.x264-DEMAND", 1, 2, True, True),
+            (bb, "Breaking.Bad.1x02.720p.HDTV", 1, 2, True, True),
+            (bb, "Breaking.Bad.S01E01-E04.1080p.WEB-DL", 1, 2, True, True),
+            (bb, "Breaking.Bad.S01.Complete.1080p.BluRay", 1, 2, True, True),
+            (bb, "Breaking.Bad.S01.Complete.1080p.BluRay", 1, 2, False, False),
+            (bb, "Breaking.Bad.S02E02.1080p.BluRay", 1, 2, True, False),
+            (bb, "Breaking.Bad.S01E03.1080p.BluRay", 1, 2, True, False),
+            (bb, "Better.Call.Saul.S01E02.1080p.WEB-DL", 1, 2, True, False),
+            (bb, "Breaking.Bad.S01E02.SAMPLE.mkv", 1, 2, True, False),
+            (twd, "The.Walking.Dead.S01E01.1080p.BluRay", 1, 1, True, True),
+            (twd, "The.Walking.Dead.Dead.City.S01E01.1080p.WEB-DL", 1, 1, True, False),
+            (twd, "Fear.The.Walking.Dead.S01E01.1080p.WEB-DL", 1, 1, True, False),
+        ]
+        for work, rel_name, s, e, allow_pack, expected in cases:
+            j = work.judge(rel_name, season=s, episode=e, allow_pack=allow_pack)
+            self.assertEqual(j.ok, expected, f"{rel_name!r} -> {j.reason} (esperado {expected})")
+
+    def test_torznab_imdbid_and_aggregate(self):
+        from hub.providers.drivers import TorznabDriver
+        from hub.providers.media_matcher import aggregate_media
+
+        captured = []
+        rss_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/nzb">
+          <channel>
+            <item>
+              <title>Dune.2021.2160p.WEB-DL.HEVC.Dual.Audio-GRP</title>
+              <enclosure url="magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" length="8000000000" type="application/x-bittorrent" />
+              <torznab:attr name="seeders" value="42" />
+            </item>
+            <item>
+              <title>Dune.1984.1080p.BluRay-OLD</title>
+              <enclosure url="magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" length="4000000000" type="application/x-bittorrent" />
+              <torznab:attr name="seeders" value="99" />
+            </item>
+          </channel>
+        </rss>"""
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            captured.append(dict(req.url.params))
+            return httpx.Response(200, content=rss_xml)
+
+        drv = TorznabDriver({"id": "tz", "name": "TZ", "driver": "torznab", "local": True,
+                             "url": "http://127.0.0.1:9696/1/api", "apikey": "k1"},
+                            transport=httpx.MockTransport(handler))
+        meta = {"media_type": "movie", "title": "Duna", "original_title": "Dune",
+                "alternative_titles": [], "year": 2021, "imdb_id": "tt1160419"}
+        out = run(aggregate_media([drv], meta))
+        self.assertEqual(captured[0].get("t"), "movie")
+        self.assertEqual(captured[0].get("imdbid"), "1160419")
+        self.assertEqual(len(out["results"]), 1)
+        self.assertEqual(out["results"][0]["extra"]["quality"], "2160p")
+        self.assertIn("Dual Audio", out["results"][0]["extra"]["audio_tags"])
+
+
+class I18nAndCatalogIntegrityTests(unittest.TestCase):
+    def test_lang_key_parity_across_all_languages(self):
+        script = (
+            "const fs=require('fs'), vm=require('vm');"
+            "const load=(f)=>{const ctx={window:{AiyoriI18n:{register:(c,d)=>{ctx._out=d}}}};vm.runInNewContext(fs.readFileSync(f,'utf8'),ctx);return Object.keys(ctx._out);};"
+            "const langs=['pt-BR','en','es','ja'].map(l=>[l,load('web/lang/'+l+'.js')]);"
+            "console.log(JSON.stringify(Object.fromEntries(langs)));"
+        )
+        p = subprocess.run(["node", "-e", script], cwd=str(ROOT), capture_output=True, text=True, check=True)
+        data = json.loads(p.stdout)
+        base = set(data["pt-BR"])
+        for lang, keys in data.items():
+            cur = set(keys)
+            self.assertEqual(cur, base, f"Chaves divergentes em {lang}: faltando={base - cur}, extras={cur - base}")
+
+    def test_catalog_has_no_hardcoded_tracker_urls(self):
+        raw = (ROOT / "hub" / "providers" / "catalog.json").read_text(encoding="utf-8")
+        self.assertNotRegex(raw, r"https?://(?!(?:SEU-SERVIDOR|127\.0\.0\.1|localhost|[a-z0-9-]+\.example)(?::\d+)?(?:/|$))")
+
+
+HASH = "ab" * 20
+
+
+def stremio_handler(calls: list):
+    """Addons falsos em hosts `.example`: um completo, um quebrado e o Cinemeta oficial simulado."""
+    manifest = {"id": "t.full", "name": "Full", "version": "1", "types": ["movie", "series"],
+                "resources": ["stream", "subtitles"], "catalogs": []}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        host, path = req.url.host, req.url.path
+        calls.append(str(req.url))
+        if host == "broken.example":
+            if path.endswith("manifest.json"):
+                return httpx.Response(200, json={**manifest, "id": "t.broken", "name": "Broken"})
+            return httpx.Response(500)
+        if host == "evil.example":
+            return httpx.Response(302, headers={"location": "http://127.0.0.1/manifest.json"})
+        if host == "cat.example" and path.endswith("manifest.json"):
+            return httpx.Response(200, json={**manifest, "id": "t.cat", "name": "Cats", "resources": ["catalog"], "catalogs": [
+                {"type": "movie", "id": "best", "name": "Top rated", "extra": [
+                    {"name": "genre", "options": ["Action", "Sci-Fi"]}, {"name": "skip"}]},
+                {"type": "series", "id": "shows", "name": "Shows", "extra": [{"name": "genre", "options": ["Drama"]}]},
+                {"type": "movie", "id": "hidden", "name": "Hidden", "extra": [{"name": "search", "isRequired": True}]}]})
+        if path.endswith("manifest.json"):
+            return httpx.Response(200, json=manifest)
+        if path.startswith("/catalog/"):
+            kind = path.split("/")[2]
+            return httpx.Response(200, json={"metas": [{
+                "id": "tt0000001", "type": kind, "name": f"Pop {kind}",
+                "poster": "https://images.metahub.space/poster/a.jpg"}]})
+        if path.startswith("/meta/"):
+            return httpx.Response(200, json={"meta": {
+                "id": "tt0000001", "type": path.split("/")[2], "name": "The Show",
+                "videos": [{"id": "tt0000001:1:2", "season": 1, "episode": 2, "name": "Two"}]}})
+        if path.startswith("/stream/"):
+            return httpx.Response(200, json={"streams": [
+                {"name": "T", "infoHash": HASH.upper(), "fileIdx": 1, "sources": ["tracker:udp://t.example:80", "dht:x"]},
+                {"name": "H", "url": "https://cdn.example/v.mp4",
+                 "behaviorHints": {"proxyHeaders": {"request": {"Referer": "https://a.example/", "Host": "x"}}}},
+                {"name": "Y", "ytId": "abc"}]})
+        if path.startswith("/subtitles/"):
+            return httpx.Response(200, json={"subtitles": [{"url": "https://cdn.example/s.srt", "lang": "eng"}]})
+        if path == "/s.srt":
+            return httpx.Response(200, text="1\n00:00:01,000 --> 00:00:02,000\nHello\n")
+        if path == "/v.mp4":
+            return httpx.Response(206, content=b"abcd", headers={"content-type": "video/mp4",
+                                                                  "content-range": "bytes 0-3/4"})
+        return httpx.Response(404)
+    return handler
+
+
+class RecordingRPC:
+    def __init__(self):
+        self.added: list = []
+
+    async def add_uri(self, uris, options=None):
+        self.added.append((uris, options))
+        return "gid1"
+
+    async def tell_status(self, gid):
+        return {"status": "active"}
+
+    async def get_files(self, gid):
+        return []
+
+
+class TestStremioCinema(unittest.TestCase):
+    def setUp(self):
+        from fastapi.testclient import TestClient
+        from hub.server import create_app
+
+        self.old = os.environ["AIYORI_HUB_DATA"]
+        os.environ["AIYORI_HUB_DATA"] = tempfile.mkdtemp(dir=TMP)
+        self.calls: list = []
+        self.rpc = RecordingRPC()
+        self.app = create_app(stremio_transport=httpx.MockTransport(stremio_handler(self.calls)), aria2_rpc=self.rpc)
+        self.client = TestClient(self.app)
+
+    def tearDown(self):
+        os.environ["AIYORI_HUB_DATA"] = self.old
+
+    def install(self, url: str):
+        return self.client.post("/api/cinema/addons", json={"url": url})
+
+    def test_discover_catalogs_genre_and_skip(self):
+        self.assertEqual(self.install("https://cat.example/manifest.json").status_code, 200)
+        cats = self.client.get("/api/cinema/catalogs?type=movie").json()["catalogs"]
+        best = next(c for c in cats if c["addon"] == "Cats")
+        self.assertEqual((best["name"], best["genres"], best["skip"]), ("Top rated", ["Action", "Sci-Fi"], True))
+        self.assertNotIn("Hidden", [c["name"] for c in cats])
+        official = next(c for c in cats if c["official"])
+        self.assertIn("Horror", official["genres"])
+        self.calls.clear()
+        res = self.client.get("/api/cinema/discover", params={
+            "type": "movie", "catalog": best["key"], "genre": "Sci-Fi", "skip": 40}).json()
+        self.assertTrue(any("/catalog/movie/best/genre=Sci-Fi&skip=40.json" in u for u in self.calls))
+        self.assertEqual((res["items"][0]["title"], res["skip_next"], res["has_more"]), ("Pop movie", 41, True))
+        none = self.client.get("/api/cinema/discover", params={"type": "movie", "catalog": best["key"], "year": 1990}).json()
+        self.assertEqual(none["items"], [])
+        self.calls.clear()
+        self.client.get("/api/cinema/discover?type=movie&q=dune")
+        self.assertTrue(any("search=dune" in u for u in self.calls))
+        series = self.client.get("/api/cinema/catalogs?type=series").json()["catalogs"]
+        self.assertIn(["Drama"], [c["genres"] for c in series])
+
+    def test_restore_cinemeta(self):
+        official = next(a for a in self.client.get("/api/cinema/addons").json()["addons"] if a["official"])
+        self.client.delete(f"/api/cinema/addons/{official['id']}")
+        after = self.client.post("/api/cinema/addons/restore").json()["addons"]
+        self.assertEqual([a["official"] for a in after], [True])
+
+    def test_manifest_url_normalization_and_ssrf(self):
+        from hub.stremio import normalize_manifest_url
+        self.assertEqual(normalize_manifest_url("stremio://full.example/a/manifest.json"),
+                         "https://full.example/a/manifest.json")
+        for bad in ("http://127.0.0.1/manifest.json", "http://192.168.0.2/manifest.json",
+                    "stremio://localhost/manifest.json", "file:///manifest.json", "https://full.example/other"):
+            with self.assertRaises(ValueError, msg=bad):
+                normalize_manifest_url(bad)
+        self.assertEqual(self.install("https://evil.example/manifest.json").status_code, 400, "redirect p/ loopback")
+
+    def test_addons_install_persist_toggle_reorder_remove(self):
+        names = lambda r: [a["name"] for a in r.json()["addons"]]  # noqa: E731
+        self.assertEqual(names(self.client.get("/api/cinema/addons")), ["Cinemeta"])
+        r = self.install("stremio://full.example/token123/manifest.json")
+        self.assertEqual(names(r), ["Cinemeta", "Full"])
+        self.assertNotIn("token123", r.text, "URL do addon não volta ao navegador")
+        full = r.json()["addons"][1]["id"]
+        r = self.client.patch(f"/api/cinema/addons/{full}", json={"move": -1, "enabled": False})
+        self.assertEqual((names(r), r.json()["addons"][0]["enabled"]), (["Full", "Cinemeta"], False))
+        cinemeta = r.json()["addons"][1]["id"]
+        self.client.delete(f"/api/cinema/addons/{cinemeta}")
+        from hub.stremio import StremioClient
+        self.assertEqual([a["manifest"]["name"] for a in StremioClient(self.app.state.db).addons()], ["Full"],
+                         "Cinemeta removido não volta")
+
+    def test_aggregation_survives_broken_addon(self):
+        self.install("https://full.example/manifest.json")
+        self.install("https://broken.example/manifest.json")
+        rows = self.client.get("/api/cinema/home").json()["rows"]
+        self.assertEqual([r["type"] for r in rows], ["movie", "series"])
+        self.assertEqual(rows[0]["items"][0]["poster"], "https://images.metahub.space/poster/a.jpg")
+        self.assertTrue(self.client.get("/api/cinema/search?q=x").json()["items"])
+        meta = self.client.get("/api/cinema/meta/series/tt0000001").json()
+        self.assertEqual(meta["item"]["videos"][0]["id"], "tt0000001:1:2")
+        groups = self.client.get("/api/cinema/streams/series/tt0000001:1:2").json()["groups"]
+        by = {g["addon"]: g for g in groups}
+        self.assertTrue(by["Broken"]["error"])
+        self.assertEqual([s["kind"] for s in by["Full"]["streams"]], ["torrent", "http"])
+        self.assertNotIn(HASH, json.dumps(groups).lower(), "infoHash/URL ficam no servidor")
+
+    def test_download_builds_magnet_with_file_index(self):
+        self.install("https://full.example/manifest.json")
+        streams = self.client.get("/api/cinema/streams/series/tt0000001:1:2").json()["groups"][0]["streams"]
+        r = self.client.post("/api/cinema/download", json={"token": streams[0]["token"]})
+        self.assertEqual(r.status_code, 200, r.text)
+        magnet = self.rpc.added[0][0][0]
+        self.assertIn(f"xt=urn:btih:{HASH}", magnet)
+        self.assertIn("tr=udp%3A%2F%2Ft.example%3A80", magnet)
+        self.assertIn("tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce", magnet)
+        row = self.app.state.db.dl_list()[0]
+        self.assertEqual((row["selected_files"], row["tmdb_key"], row["season_number"], row["episode_number"]),
+                         ([2], "tv:tt0000001", 1, 2))
+
+    def test_magnet_for_injects_default_trackers_without_duplicates(self):
+        from hub.stremio import DEFAULT_TRACKERS, magnet_for
+        m_empty = magnet_for({"infoHash": HASH, "trackers": []}, "Matrix")
+        self.assertIn(f"xt=urn:btih:{HASH}", m_empty)
+        self.assertIn("tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce", m_empty)
+        custom = DEFAULT_TRACKERS[0]
+        m_dup = magnet_for({"infoHash": HASH, "trackers": [custom, "udp://custom.example:80"]}, "Matrix")
+        self.assertEqual(m_dup.count("tracker.opentrackr.org"), 1)
+        self.assertIn("tr=udp%3A%2F%2Fcustom.example%3A80", m_dup)
+
+    def test_cinema_aria2_stream_telemetry_zero_peers_and_unavailable(self):
+        from hub import cinema_stream
+        from hub.downloaders.aria2 import Aria2Error
+
+        class FakeStreamRPC:
+            def __init__(self, mode: str):
+                self.mode = mode
+                self.opts: list[tuple[str, dict]] = []
+                self.unpaused: list[str] = []
+                self.added: list[tuple[list[str], dict]] = []
+                self.polls = 0
+
+            async def add_uri(self, uris, options=None):
+                self.added.append((uris, options or {}))
+                return "meta-gid"
+
+            async def call(self, method, *params):
+                if method == "aria2.tellStatus":
+                    gid = params[0]
+                    if self.mode == "zero_peers":
+                        return {"status": "active", "connections": "0", "numSeeders": "0", "downloadSpeed": "0"}
+                    if gid == "meta-gid":
+                        return {"status": "complete", "followedBy": ["real-gid"], "connections": "4", "numSeeders": "2"}
+                    self.polls += 1
+                    root = Path(self.added[0][1]["dir"])
+                    target = root / "movie.mkv"
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(b"0" * 64)
+                    return {
+                        "status": "active",
+                        "bitfield": "f0",
+                        "pieceLength": str(64),
+                        "completedLength": str(64),
+                        "totalLength": str(64),
+                        "downloadSpeed": "1048576",
+                        "connections": "7",
+                        "numSeeders": "3",
+                    }
+                return {}
+
+            async def get_files(self, gid):
+                root = Path(self.added[0][1]["dir"])
+                return [
+                    {"index": "1", "path": str(root / "sample.txt"), "length": "10"},
+                    {"index": "2", "path": str(root / "movie.mkv"), "length": "64"},
+                ]
+
+            async def change_option(self, gid, options):
+                self.opts.append((gid, options))
+
+            async def unpause(self, gid):
+                self.unpaused.append(gid)
+
+            async def remove(self, gid):
+                return "OK"
+
+            async def remove_result(self, gid):
+                return "OK"
+
+        async def run_cases():
+            root = Path(tempfile.mkdtemp(dir=TMP))
+            info = {"vid": "tt0133093", "title": "The Matrix", "key": "movie:tt0133093", "season": None, "episode": None,
+                    "addon": "Test", "mtype": "movie",
+                    "stream": {"kind": "torrent", "infoHash": HASH, "fileIdx": 1, "trackers": []}}
+
+            rpc_ok = FakeStreamRPC("ok")
+            cs_ok = cinema_stream.CinemaStreams(root / "ok", lambda: _ret(rpc_ok), lambda: "")
+            s_ok = cinema_stream.Session("sid1", info)
+            await cs_ok._aria2(s_ok)
+            v_ok = s_ok.view()
+            self.assertEqual(rpc_ok.opts[0][1]["select-file"], "2")
+            self.assertEqual(rpc_ok.opts[0][1]["bt-prioritize-piece"], "head=10M,tail=10M")
+            self.assertEqual(rpc_ok.unpaused, ["real-gid"])
+            self.assertEqual((v_ok["peers"], v_ok["seeders"], v_ok["download_speed"], v_ok["state"]),
+                             (7, 3, 1048576, "buffering"))
+
+            rpc_zero = FakeStreamRPC("zero_peers")
+            cs_zero = cinema_stream.CinemaStreams(root / "zero", lambda: _ret(rpc_zero), lambda: "")
+            s_zero = cinema_stream.Session("sid2", info)
+            with mock.patch.object(cinema_stream, "ZERO_PEERS_SECONDS", 0.05):
+                await cs_zero._prepare(s_zero, "http://127.0.0.1/raw")
+            v_zero = s_zero.view()
+            self.assertEqual((v_zero["state"], v_zero["error_code"]), ("error", "addon:no_peers"))
+
+            async def fail_aria2():
+                raise Aria2Error("aria2c missing")
+
+            cs_fail = cinema_stream.CinemaStreams(root / "fail", fail_aria2, lambda: "")
+            s_fail = cinema_stream.Session("sid3", info)
+            await cs_fail._prepare(s_fail, "http://127.0.0.1/raw")
+            v_fail = s_fail.view()
+            self.assertEqual((v_fail["state"], v_fail["error_code"]), ("error", "addon:aria2_unavailable"))
+
+        async def _ret(val):
+            return val
+
+        asyncio.run(run_cases())
+
+    def test_http_stream_session_plays_as_file_with_addon_subtitles(self):
+        self.install("https://full.example/manifest.json")
+        token = self.client.get("/api/cinema/streams/movie/tt0000001").json()["groups"][0]["streams"][1]["token"]
+        probe = media.Probe(duration=60, video=[media.Track(0, "video", "h264")],
+                            audio=[media.Track(1, "audio", "aac")])
+        with mock.patch.object(media, "probe", return_value=probe), self.client as c:
+            sid = c.post("/api/cinema/play", json={"token": token}).json()["sid"]
+            for _ in range(50):
+                if c.get(f"/api/cinema/play/{sid}").json()["state"] != "buffering":
+                    break
+                time.sleep(0.05)
+            info = c.get(f"/api/files/{sid}").json()
+            self.assertEqual((info["cinema"], info["mode"], info["queue"]), (True, "direct", []))
+            track = info["subtitles"][0]
+            cues = c.get(f"/api/files/{sid}/cues?track={track['key']}&translate=false").json()["cues"]
+            self.assertEqual(cues[0]["text"], "Hello")
+            r = c.get(f"/api/files/{sid}/stream", headers={"Range": "bytes=0-3"})
+            self.assertEqual((r.status_code, r.content), (206, b"abcd"))
+            self.assertEqual(c.post("/api/progress", json={"file_id": sid, "position": 5, "duration": 60}).status_code, 200)
+            self.assertTrue(c.post(f"/api/cinema/play/{sid}/stop").json()["ok"])
+            self.assertEqual(c.get(f"/api/files/{sid}").status_code, 404)
+
+    def test_cinema_study_progress_vocab_and_vtt(self):
+        self.install("https://full.example/manifest.json")
+        db = self.app.state.db
+        db.progress_put("a" * 20, 30, 100)   # registro de anime preexistente
+        anime = self.client.post("/api/vocab", json={"termo": "neko", "titulo": "Anime"}).json()["item"]
+        token = self.client.get("/api/cinema/streams/series/tt0000001:1:2").json()["groups"][0]["streams"][1]["token"]
+        probe = media.Probe(duration=60, video=[media.Track(0, "video", "h264")], audio=[media.Track(1, "audio", "aac")])
+        with mock.patch.object(media, "probe", return_value=probe), self.client as c:
+            sid = c.post("/api/cinema/play", json={"token": token}).json()["sid"]
+            for _ in range(50):
+                if c.get(f"/api/cinema/play/{sid}").json()["state"] != "buffering":
+                    break
+                time.sleep(0.05)
+            info = c.get(f"/api/files/{sid}").json()
+            o = info["origin"]
+            self.assertEqual((o["imdb_id"], o["season"], o["episode"], o["title"]), ("tt0000001", 1, 2, "The Show"))
+            n = info["subtitles"][0]["key"][1:]
+            vtt = c.get(f"/api/files/{sid}/subtitles/{n}.vtt")
+            self.assertIn("text/vtt", vtt.headers["content-type"])
+            self.assertTrue(vtt.text.startswith("WEBVTT"))
+            self.assertIn("00:00:01.000 --> 00:00:02.000\nHello", vtt.text)
+            self.assertEqual(c.get(f"/api/files/{sid}/subtitles/999999.vtt").status_code, 404)
+            c.post("/api/progress", json={"file_id": sid, "position": 20, "duration": 60})
+            item = c.get("/api/cinema/continue").json()["items"][0]
+            self.assertEqual((item["vid"], item["position"], item["file_id"]), ("tt0000001:1:2", 20, None))
+            self.assertEqual(c.get("/api/cinema/meta/series/tt0000001").json()["resume"]["episode"], 2)
+            self.assertEqual(c.get(f"/api/files/{sid}").json()["file"]["position"], 20)
+            saved = c.post("/api/vocab", json={"termo": "hello", "titulo": "The Show S01E02", "imdb_id": "tt0000001",
+                                               "temporada": 1, "episodio": 2, "tempo": "0:01"}).json()["item"]
+            self.assertEqual((saved["imdb_id"], saved["temporada"], saved["episodio"]), ("tt0000001", "1", "2"))
+            items = {i["id"]: i for i in c.get("/api/vocab").json()["items"]}
+            self.assertEqual((items[anime["id"]]["titulo"], items[anime["id"]].get("imdb_id") or ""), ("Anime", ""))
+            c.post("/api/progress", json={"file_id": sid, "position": 59, "duration": 60})
+            self.assertEqual(c.get("/api/cinema/continue").json()["items"], [], "terminado sai da fileira")
+            self.assertEqual(db.progress_get("a" * 20)["position"], 30)
+
+    def test_addon_errors_are_translatable_codes(self):
+        for url, code in (("https://full.example/other", "addon:manifest_suffix"),
+                          ("http://127.0.0.1/manifest.json", "addon:blocked_url")):
+            r = self.install(url)
+            self.assertEqual((r.status_code, r.json()["detail"]), (400, code))
+        raw = "".join((ROOT / "hub" / f).read_text(encoding="utf-8") for f in ("stremio.py", "cinema_stream.py"))
+        codes = set(re.findall(r"addon:([a-z_]+)", raw))
+        for lang in ("pt-BR", "en", "es", "ja"):
+            text = (ROOT / "web" / "lang" / f"{lang}.js").read_text(encoding="utf-8")
+            self.assertEqual([c for c in sorted(codes) if f"addon_err.{c}" not in text], [], lang)
+
+    def test_aria2_piece_map_and_file_choice(self):
+        from hub.cinema_stream import has_pieces, pick_file
+        self.assertTrue(has_pieces("c0", 0, 1))
+        self.assertFalse(has_pieces("c0", 1, 2))
+        self.assertFalse(has_pieces("", 0, 0))
+        files = [{"path": "a.nfo", "length": "999"}, {"path": "b.mkv", "length": "10"}, {"path": "c.mkv", "length": "50"}]
+        self.assertEqual((pick_file(files, None), pick_file(files, 1)), (3, 2))
+
+    def test_cinema_config_and_backup_without_addon_tokens(self):
+        self.assertEqual(self.client.post("/api/config", json={"cinema": {"playback_mode": "download"}})
+                         .json()["cinema"]["playback_mode"], "download")
+        self.assertEqual(self.client.post("/api/config", json={"cinema": {"torrserver_url": "http://10.0.0.1:8090"}})
+                         .status_code, 400)
+        self.install("https://full.example/secret-token/manifest.json")
+        raw = self.client.get("/api/backup/export").content
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            self.assertNotIn(b"secret-token", z.read("hub.db"))
+
+    def test_only_official_addon_url_is_hardcoded(self):
+        found = set()
+        for f in [*(ROOT / "hub").rglob("*.py"), *(ROOT / "web").rglob("*.js")]:
+            found |= set(re.findall(r"https?://[^\s\"'`]+/manifest\.json", f.read_text(encoding="utf-8")))
+        self.assertEqual({u for u in found if "…" not in u and "..." not in u},
+                         {"https://v3-cinemeta.strem.io/manifest.json"})
+
+
+def anime_handler(calls: list):
+    manifest = {"id": "a.kitsu", "name": "AniStreams", "version": "1", "types": ["anime", "movie", "series"],
+                "idPrefixes": ["kitsu"], "resources": ["stream", "subtitles", "catalog", "meta"],
+                "catalogs": [{"type": "anime", "id": "x"}]}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        host, path = req.url.host, req.url.path
+        calls.append(str(req.url))
+        if host == "nostream.example":
+            return httpx.Response(200, json={**manifest, "id": "a.cat", "resources": ["catalog"]})
+        if path.endswith("manifest.json"):
+            return httpx.Response(200, json={**manifest, "name": host.split(".")[0]})
+        if host == "down.example":
+            return httpx.Response(500)
+        if path.startswith("/stream/"):
+            return httpx.Response(200, json={"streams": [
+                {"name": "T", "infoHash": HASH, "fileIdx": 0, "behaviorHints": {"filename": "[G] Frieren - 02 (1080p).mkv"}},
+                {"name": "bad", "infoHash": "cd" * 20, "behaviorHints": {"filename": "[G] Totally Different Show - 02.mkv"}},
+                {"name": "H", "url": "https://cdn.example/v.mkv"}]})
+        if path.startswith("/subtitles/"):
+            return httpx.Response(200, json={"subtitles": [{"url": "https://cdn.example/s.srt", "lang": "eng"}]})
+        if path == "/s.srt":
+            return httpx.Response(200, text="1\n00:00:01,000 --> 00:00:02,000\nHello\n")
+        return httpx.Response(404)
+    return handler
+
+
+MAPPING = [{"anilist_id": 154587, "kitsu_id": 46474, "mal_id": 52991, "imdb_id": "tt22248376"},
+           {"anilist_id": 1, "kitsu_id": 5, "imdb_id": "tt0000009", "season": {"tvdb": 1}},
+           {"anilist_id": 2, "kitsu_id": 6, "imdb_id": "tt0000009", "season": {"tvdb": 2}}]
+
+
+class TestAnimeAddons(unittest.TestCase):
+    def setUp(self):
+        from fastapi.testclient import TestClient
+        from hub.server import create_app
+
+        self.old = os.environ["AIYORI_HUB_DATA"]
+        os.environ["AIYORI_HUB_DATA"] = tempfile.mkdtemp(dir=TMP)
+        self.calls: list = []
+        self.rpc = RecordingRPC()
+        self.app = create_app(stremio_transport=httpx.MockTransport(anime_handler(self.calls)), aria2_rpc=self.rpc,
+                              anime_ids_transport=httpx.MockTransport(lambda r: httpx.Response(200, json=MAPPING)))
+        self.client = TestClient(self.app)
+        self.db = self.app.state.db
+        self.db.media_put({"id": 154587, "title": {"romaji": "Sousou no Frieren", "english": "Frieren"},
+                           "format": "TV", "episodes": 28, "relations": {}, "synonyms": []})
+
+    def tearDown(self):
+        os.environ["AIYORI_HUB_DATA"] = self.old
+
+    def add(self, url, scope="anime"):
+        return self.client.post(f"/api/{scope}/addons", json={"url": url})
+
+    def names(self, scope):
+        return [a["name"] for a in self.client.get(f"/api/{scope}/addons").json()["addons"]]
+
+    def test_scopes_are_isolated(self):
+        url = "https://good.example/manifest.json"
+        self.assertEqual(self.names("anime"), [])
+        self.assertEqual(self.add(url).status_code, 200)
+        self.assertEqual((self.names("anime"), self.names("cinema")), (["good"], ["Cinemeta"]))
+        self.assertEqual(self.add(url, "cinema").status_code, 200, "a mesma URL vale nos dois escopos")
+        anime = self.client.get("/api/anime/addons").json()["addons"][0]["id"]
+        cine = [a for a in self.client.get("/api/cinema/addons").json()["addons"] if a["name"] == "good"][0]["id"]
+        self.assertEqual(self.client.delete(f"/api/cinema/addons/{anime}").status_code, 404)
+        self.assertEqual(self.client.delete(f"/api/anime/addons/{cine}").status_code, 404)
+        self.assertEqual(self.client.patch(f"/api/anime/addons/{cine}", json={"enabled": False}).status_code, 404)
+        self.client.delete(f"/api/anime/addons/{anime}")
+        self.assertEqual((self.names("anime"), "good" in self.names("cinema")), ([], True))
+        r = self.add("https://nostream.example/manifest.json")
+        self.assertEqual((r.status_code, r.json()["detail"]), (400, "addon:no_stream"))
+        self.assertEqual(self.add("http://127.0.0.1/manifest.json").status_code, 400)
+
+    def test_old_addons_table_migrates_to_cinema_scope(self):
+        import sqlite3
+        from hub.db import Database
+        path = Path(tempfile.mkdtemp(dir=TMP)) / "old.db"
+        con = sqlite3.connect(path)
+        con.execute("CREATE TABLE stremio_addons (id TEXT PRIMARY KEY, url TEXT UNIQUE NOT NULL, manifest TEXT NOT NULL, "
+                    "enabled INTEGER DEFAULT 1, position INTEGER NOT NULL)")
+        con.execute("INSERT INTO stremio_addons VALUES ('a','https://x.example/manifest.json','{}',1,1)")
+        con.commit()
+        con.close()
+        for _ in range(2):
+            db = Database(path)
+            self.assertEqual(([a["id"] for a in db.stremio_addons()], db.stremio_addons("anime")), (["a"], []))
+            db.close()
+
+    def test_ids_mapping_cache_and_offline_fallback(self):
+        import asyncio
+        from hub.anime_ids import AnimeIds, candidates
+        ids = asyncio.run(AnimeIds(self.db, httpx.MockTransport(lambda r: httpx.Response(200, json=MAPPING))).resolve(154587))
+        self.assertEqual(candidates(ids, 2, "TV", 28)[0], ("series", "kitsu:46474:2"))
+        self.assertEqual(candidates(ids, None, "MOVIE", 1)[0], ("movie", "kitsu:46474"))
+        self.assertNotIn("tt", " ".join(v for _, v in candidates(ids, 2, "TV", 28)), "série longa não usa IMDb")
+        offline = AnimeIds(self.db, httpx.MockTransport(lambda r: httpx.Response(500)))
+        self.assertEqual(asyncio.run(offline.resolve(154587))["kitsu"], 46474, "cache SQLite")
+        self.assertEqual(asyncio.run(offline.resolve(1))["imdb"], "", "IMDb repetido é ambíguo")
+        self.db.anime_ids_replace([])
+        self.db._exec("DELETE FROM anime_ids")
+        miss = asyncio.run(offline.resolve(154587, 52991))
+        self.assertEqual((miss["kitsu"], miss["mal"]), (None, 52991))
+
+    def test_sources_play_progress_and_download(self):
+        self.add("https://good.example/manifest.json")
+        self.add("https://down.example/manifest.json")
+        r = self.client.get("/api/media/154587/sources?episode=2").json()
+        by = {g["addon"]: g for g in r["addons"]}
+        self.assertTrue(by["down"]["error"])
+        self.assertEqual([s["name"] for s in by["good"]["streams"]].count("bad"), 0, "outra obra é descartada")
+        self.assertEqual({s["source_kind"] for s in by["good"]["streams"]}, {"addon"})
+        self.assertEqual(r["providers"], 0)
+        self.assertNotIn(HASH, json.dumps(r))
+        self.assertTrue(any("/stream/series/kitsu:46474:2.json" in u for u in self.calls))
+        self.assertFalse(any("/catalog/" in u or "/meta/" in u for u in self.calls))
+        streams = {s["name"]: s["token"] for s in by["good"]["streams"]}
+        self.assertEqual(self.client.post("/api/cinema/download", json={"token": streams["T"]}).status_code, 200)
+        row = self.db.dl_list()[0]
+        self.assertEqual((row["anilist_id"], row["episode_number"], row["tmdb_key"]), (154587, 2, None))
+        probe = media.Probe(duration=100, video=[media.Track(0, "video", "h264")], audio=[media.Track(1, "audio", "aac")],
+                            subtitles=[media.Track(2, "subtitle", "ass")])
+        with mock.patch.object(media, "probe", return_value=probe), self.client as c:
+            sid = c.post("/api/cinema/play", json={"token": streams["H"]}).json()["sid"]
+            for _ in range(50):
+                if c.get(f"/api/cinema/play/{sid}").json()["state"] != "buffering":
+                    break
+                time.sleep(0.05)
+            info = c.get(f"/api/files/{sid}").json()
+            self.assertEqual((info["origin"], info["file"]["media_id"], info["file"]["episode"]), (None, 154587, 2))
+            kinds = {t["key"]: t["kind"] for t in info["subtitles"]}
+            self.assertIn("embedded", kinds.values())
+            self.assertEqual(kinds[info["original"]], "external")
+            c.post("/api/progress", json={"file_id": sid, "position": 30, "duration": 100})
+            item = c.get("/api/continue").json()["items"][0]
+            self.assertEqual((item["stream"], item["media"]["id"], item["file"]["episode"]), (True, 154587, 2))
+            self.assertEqual(c.get("/api/cinema/continue").json()["items"], [])
+            card = c.post("/api/vocab", json={"termo": "x", "anilist_id": 154587}).json()["item"]
+            self.assertEqual(card["anilist_id"], "154587")
+
+
+class TestStreamTagsAndExtras(unittest.TestCase):
+    def setUp(self):
+        self.old = os.environ["AIYORI_HUB_DATA"]
+        os.environ["AIYORI_HUB_DATA"] = tempfile.mkdtemp(dir=TMP)
+
+    def tearDown(self):
+        os.environ["AIYORI_HUB_DATA"] = self.old
+
+    def test_classifies_audio_and_subtitles_and_strips_emoji(self):
+        from hub.stream_tags import classify, clean
+        flag = lambda c: "".join(chr(0x1F1E6 + ord(x) - 65) for x in c)  # noqa: E731
+        t = classify({"name": "Torrentio\n4k", "title": f"Movie.2160p.MULTi\n\U0001F464 240\nMulti Audio / {flag('GB')} / {flag('BR')} / {flag('JP')}"})
+        self.assertEqual((t["audio"], t["subs"], t["quality"]), (["en", "ja", "multi", "pt"], [], "2160p"))
+        t = classify({"title": f"Show\nMulti Subs / {flag('GB')} / {flag('ES')}"})
+        self.assertEqual((t["audio"], t["subs"]), ([], ["en", "es", "multi"]))
+        self.assertEqual(classify({"title": "Filme 1080p DUBLADO"})["audio"], ["pt"])
+        self.assertEqual(classify({"filename": "Filme.2020.WEB-DL.DUAL.5.1.mkv"})["audio"], ["dual", "multi"])
+        t = classify({"title": "Film.1080p.MultiSub.ENG"})
+        self.assertEqual((t["audio"], t["subs"]), (["en"], ["multi"]))
+        t = classify({"title": "Film PT-BR SUB Legendado"})
+        self.assertEqual((t["audio"], t["subs"]), ([], ["pt", "subbed"]))
+        self.assertEqual(classify({"title": "Film.BRRip.x264"})["audio"], [])
+        self.assertEqual(clean(f"\U0001F464 240 \U0001F4BE 24 GB \u2699\ufe0f EXT\n{flag('GB')} / {flag('RU')}"),
+                         "Seeds 240 · 24 GB · EXT\nGB / RU")
+
+    def run_extras(self, with_key: bool):
+        from fastapi.testclient import TestClient
+        from hub.server import create_app
+
+        def addons(req):
+            path = req.url.path
+            if path.startswith("/meta/"):
+                return httpx.Response(200, json={"meta": {"id": "tt0000001", "type": "movie", "name": "Dune",
+                                                          "genres": ["Drama"], "cast": ["Ana Lima"]}})
+            if "search=" in path:
+                art = "https://images.metahub.space/p.jpg"
+                two = {"id": "tt0000002", "type": "movie", "name": "Dune: Part Two", "poster": art}
+                clones = [{"id": f"tt00001{n:02}", "type": "movie", "name": f"Dune {n}", "poster": art} for n in range(2, 14)]
+                return httpx.Response(200, json={"metas": [two, two, {"id": "tt0000003", "type": "movie", "name": "Dunes of Joy", "poster": art},
+                                                           {"id": "tt0000004", "type": "movie", "name": "Dune: No Poster"}, *clones]})
+            if path.startswith("/catalog/"):
+                return httpx.Response(200, json={"metas": [{"id": "tt0000001", "type": "movie", "name": "Dune"},
+                                                           {"id": "tt0000009", "type": "movie", "name": "Other", "imdbRating": "7.1"}]})
+            return httpx.Response(404)
+
+        def tmdb(req):
+            path = req.url.path
+            if "/find/" in path:
+                return httpx.Response(200, json={"movie_results": [{"id": 10}]})
+            if path.endswith("/movie/10"):
+                return httpx.Response(200, json={"belongs_to_collection": {"id": 5},
+                    "credits": {"cast": [{"name": "Actor", "character": "Hero", "profile_path": "/a.jpg"}]},
+                    "recommendations": {"results": [{"id": 30, "title": "Rec", "vote_average": 8.26}]}})
+            if path.endswith("/collection/5"):
+                return httpx.Response(200, json={"parts": [{"id": 10, "title": "Dune"}, {"id": 11, "title": "Dune 2"}]})
+            if path.endswith("/movie/30/external_ids"):
+                return httpx.Response(200, json={"imdb_id": "tt0000030"})
+            return httpx.Response(404)
+
+        app = create_app(stremio_transport=httpx.MockTransport(addons), tmdb_transport=httpx.MockTransport(tmdb))
+        client = TestClient(app)
+        client.post("/api/config", json={"tmdb": {"api_key": "tmdb_test_key_123456"} if with_key else {"clear_api_key": True}})
+        return client, client.get("/api/cinema/extras/movie/tt0000001").json()
+
+    def test_extras_with_tmdb(self):
+        client, r = self.run_extras(True)
+        self.assertEqual((r["cast"][0]["name"], r["cast"][0]["actor"], r["cast"][0]["role"]), ("Hero", "Actor", "MAIN"))
+        self.assertTrue(r["cast"][0]["image"].startswith("https://image.tmdb.org/"))
+        self.assertEqual([i["id"] for i in r["related"]], ["tmdb-11"])
+        self.assertEqual((r["recommendations"][0]["id"], r["recommendations"][0]["score"]), ("tmdb-30", "8.3"))
+        self.assertEqual(client.get("/api/cinema/resolve/movie/30").json()["imdb_id"], "tt0000030")
+        meta = client.get("/api/cinema/meta/movie/tt0000001").json()
+        self.assertEqual(meta["cast"][0]["actor"], "Actor")
+        self.assertEqual([i["id"] for i in meta["related"]], ["tmdb-11"])
+        self.assertEqual([i["id"] for i in meta["recommendations"]], ["tmdb-30"])
+
+    def test_extras_without_tmdb_use_addons(self):
+        client, r = self.run_extras(False)
+        self.assertEqual((r["cast"][0]["name"], r["cast"][0]["image"]), ("Ana Lima", ""))
+        titles = [i["title"] for i in r["related"]]
+        self.assertEqual((len(titles), len(set(titles))), (8, 8))
+        self.assertIn("Dune: Part Two", titles)
+        self.assertNotIn("Dune: No Poster", titles)
+        self.assertEqual(r["cast"][0]["role"], "CAST")
+        self.assertEqual([(i["id"], i["score"]) for i in r["recommendations"]], [("tt0000009", "7.1")])
+        meta = client.get("/api/cinema/meta/movie/tt0000001").json()
+        self.assertEqual(meta["cast"][0]["name"], "Ana Lima")
+        self.assertEqual(len(meta["related"]), 8)
+        self.assertEqual([(i["id"], i["score"]) for i in meta["recommendations"]], [("tt0000009", "7.1")])
+
+    def test_franchise_matches_multiword_sequels_without_colon(self):
+        from hub.cinema_extras import _franchise
+        class FakeStremio:
+            async def search(self, q, mtype):
+                art = "https://images.metahub.space/p.jpg"
+                return {"items": [
+                    {"id": "tt0133093", "type": "movie", "title": "The Matrix", "poster": art, "year": 1999},
+                    {"id": "tt0234215", "type": "movie", "title": "The Matrix Reloaded", "poster": art, "year": 2003},
+                    {"id": "tt0242653", "type": "movie", "title": "The Matrix Revolutions", "poster": art, "year": 2003},
+                    {"id": "tt9999999", "type": "movie", "title": "Matrix Something Else", "poster": art, "year": 2020},
+                ]}
+        res = asyncio.run(_franchise(FakeStremio(), {"id": "tt0133093", "title": "The Matrix"}, "movie"))
+        self.assertEqual([i["id"] for i in res], ["tt0234215", "tt0242653"])
+
+
+    def test_meta_description_fallbacks(self):
+        from hub.stremio import norm_meta
+        base = {"id": "tt0000001", "type": "movie", "name": "Dune", "releaseInfo": "2021", "originalTitle": "Dune: Part One"}
+        for key in ("description", "overview", "plot"):
+            m = norm_meta({**base, key: "Sinopse"}, "movie")
+            self.assertEqual(m["overview"], "Sinopse", key)
+        m = norm_meta(base, "movie")
+        self.assertEqual((m["overview"], m["original_title"], m["release_info"], m["year"]), ("", "Dune: Part One", "2021", 2021))
+
+    def test_cinema_favorites(self):
+        client, _ = self.run_extras(False)
+        body = {"type": "movie", "title": "Dune", "year": 2021, "poster": "https://evil.example/x.jpg"}
+        self.assertEqual(client.post("/api/cinema/favorites/tt0000001", json=body).status_code, 200)
+        items = client.get("/api/cinema/favorites").json()["items"]
+        self.assertEqual([(i["id"], i["poster"]) for i in items], [("tt0000001", "")])
+        self.assertTrue(client.get("/api/cinema/meta/movie/tt0000001").json()["favorite"])
+        client.delete("/api/cinema/favorites/tt0000001")
+        self.assertEqual(client.get("/api/cinema/favorites").json()["items"], [])
+
+
+class TestCinemaSettings(unittest.TestCase):
+    """Preferências próprias do Cinema, pastas separadas e rotas só do computador."""
+
+    def setUp(self):
+        from fastapi.testclient import TestClient
+        from hub.server import create_app
+
+        self.old = os.environ["AIYORI_HUB_DATA"]
+        self.root = Path(tempfile.mkdtemp(dir=TMP))
+        os.environ["AIYORI_HUB_DATA"] = str(self.root / "data")
+        self.app = create_app(anilist_transport=httpx.MockTransport(offline_handler),
+                              stremio_transport=httpx.MockTransport(lambda r: httpx.Response(200, text="MatriX.1")))
+        self.client = TestClient(self.app)
+
+    def tearDown(self):
+        os.environ["AIYORI_HUB_DATA"] = self.old
+
+    def post(self, **cinema):
+        return self.client.post("/api/config", json={"cinema": cinema})
+
+    def test_persists_and_validates_without_touching_anime_appearance(self):
+        before = self.client.get("/api/config").json()
+        self.assertEqual((before["cinema"]["theme"], before["cinema"]["hero_autoplay"],
+                          before["cinema"]["cover_accent"]), ("crimson", True, False))
+        folder = str(self.root / "movies")
+        res = self.post(theme="midnight", accent_color="#12abef", preferred_quality="2160p", preferred_audio="pt-BR",
+                        hero_autoplay=False, library_folders=[folder, folder, " "], playback_mode="aria2")
+        self.assertEqual(res.status_code, 200)
+        saved = self.client.get("/api/config").json()
+        self.assertEqual((saved["cinema"]["theme"], saved["cinema"]["accent_color"], saved["cinema"]["library_folders"],
+                          saved["cinema"]["hero_autoplay"], saved["cinema"]["preferred_audio"]),
+                         ("midnight", "#12ABEF", [folder], False, "pt-BR"))
+        self.assertEqual(saved["appearance"], before["appearance"])
+        self.assertEqual(saved["library"]["paths"], before["library"]["paths"])
+        for bad in ({"theme": "light"}, {"accent_color": "red"}, {"accent_color": "#12345"}, {"preferred_quality": "8k"},
+                    {"preferred_audio": "fr"}, {"library_folders": ["relativa"]}, {"downloads_dir": "x"},
+                    {"torrserver_url": "http://192.168.0.2:8090"}):
+            self.assertEqual(self.post(**bad).status_code, 400, bad)
+
+    def test_cache_clear_engine_test_and_lan_block(self):
+        from fastapi.testclient import TestClient
+        db = self.app.state.db
+        db.stremio_cache_put("catalog:x", {"a": 1})
+        db.tmdb_cache_put("trending:x", {"a": 1})
+        self.assertEqual(self.client.post("/api/cinema/cache/clear").json()["removed"], 2)
+        self.assertIsNone(db.stremio_cache_get("catalog:x"))
+        self.assertTrue(db.stremio_cache_get("seeded"))
+        ok = self.client.post("/api/cinema/engine/test", json={"torrserver_url": "http://127.0.0.1:8090"}).json()
+        self.assertEqual((ok["ok"], ok["version"]), (True, "MatriX.1"))
+        self.assertEqual(self.client.post("/api/cinema/engine/test",
+                                          json={"torrserver_url": "http://example.com:80"}).status_code, 400)
+        self.client.post("/api/config", json={"lan_enabled": True})
+        remote = TestClient(self.app, client=("192.168.0.50", 50123))
+        for url in ("/api/cinema/cache/clear", "/api/cinema/engine/test", "/api/cinema/library/scan"):
+            self.assertIn(remote.post(url).status_code, (401, 403), url)
+        token = self.app.state.pairing.load()["token"]
+        remote.get("/pair", params={"token": token}, follow_redirects=False)
+        self.assertEqual(remote.post("/api/cinema/cache/clear").status_code, 403)
+
+    def test_cinema_folders_stay_out_of_anime_library(self):
+        anime, movies = self.root / "anime", self.root / "movies"
+        for f in (anime / "Show - 01.mkv", movies / "Film (2020).mkv"):
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(b"x")
+        self.client.post("/api/config", json={"library": {"paths": [str(anime)]},
+                                              "cinema": {"library_folders": [str(movies)]}})
+        self.assertEqual(self.client.post("/api/cinema/library/scan").json(), {"files": 1, "removed": 0})
+        self.assertEqual(self.client.post("/api/library/scan").json()["files"], 1)
+        names = [f["name"] for f in self.client.get("/api/library").json()["unmatched"]]
+        self.assertEqual(names, ["Show - 01.mkv"])
+        cinema = [f["name"] for f in self.client.get("/api/tmdb/library").json()["unlinked_files"]]
+        self.assertEqual(cinema, ["Film (2020).mkv"])     # varredura de Animes não podou o filme
+        (movies / "Film (2020).mkv").unlink()
+        self.assertEqual(self.client.post("/api/cinema/library/scan").json()["removed"], 1)
+
+    def test_preferred_sources_come_first(self):
+        from hub.cinema_settings import sort_streams
+        streams = [{"name": "A 720p"}, {"name": "B 1080p"}, {"name": "C 1080p Dublado"}]
+        prefs = {"preferred_quality": "1080p", "preferred_audio": "pt-BR"}
+        self.assertEqual([s["name"][0] for s in sort_streams(streams, prefs)], ["C", "B", "A"])
+        self.assertEqual(sort_streams(streams, {}), streams)
+
+
+class AutoNextTests(unittest.TestCase):
+    def setUp(self):
+        self.old = os.environ.get("AIYORI_HUB_DATA", "")
+        self.root = Path(tempfile.mkdtemp(dir=TMP))
+        os.environ["AIYORI_HUB_DATA"] = str(self.root / "data")
+        self.lib = self.root / "lib"
+        self.lib.mkdir()
+        self.video = self.root / "src.mkv"
+        self.video.write_bytes(b"\x00" * 1024)
+        self.aria2 = FakeAria2(self.video)
+
+        def stremio_handler(req: httpx.Request) -> httpx.Response:
+            u = str(req.url)
+            if u.endswith("/manifest.json"):
+                return httpx.Response(200, json={
+                    "id": "t.auto", "name": "AutoAddon", "version": "1",
+                    "types": ["movie", "series"], "resources": ["stream"], "catalogs": [],
+                })
+            if "/stream/series/" in u:
+                return httpx.Response(200, json={"streams": [
+                    {"name": "Torrentio\n720p", "title": "Show.S01E02.720p.WEB-DL-Other\nS: 50",
+                     "infoHash": "1" * 40, "fileIdx": 0},
+                    {"name": "Torrentio\n1080p PT-BR", "title": "Show.S01E02.1080p.WEB-DL.Dual.PT-BR-GrupX\nS: 20",
+                     "infoHash": "2" * 40, "fileIdx": 0},
+                ]})
+            return httpx.Response(200, json={"streams": []})
+
+        from hub.downloaders.aria2 import Aria2RPC
+        from hub.server import create_app
+        from fastapi.testclient import TestClient
+
+        self.rpc = Aria2RPC(self.aria2.url, self.aria2.secret)
+        self.app = create_app(
+            aria2_rpc=self.rpc,
+            stremio_transport=httpx.MockTransport(stremio_handler),
+        )
+        self.client = TestClient(self.app)
+        self.client.post("/api/cinema/addons", json={"url": "https://auto.example/manifest.json"})
+        self.client.post("/api/config", json={
+            "library": {"paths": [str(self.lib)]},
+            "downloads": {"dir": str(self.lib), "pretranslate": False,
+                          "auto_next_enabled": True, "auto_next_stream_limit": "1500K"},
+            "cinema": {"library_folders": [str(self.root / "cinema")],
+                       "downloads_dir": str(self.root / "cinema"),
+                       "auto_next_enabled": True, "auto_next_stream_limit": "1500K"},
+            "player": {"prewarm_next": True},
+        })
+
+    def tearDown(self):
+        try:
+            asyncio.run(self.rpc.aclose())
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.client.close()
+        finally:
+            self.aria2.shutdown()
+            self.aria2.server_close()
+            os.environ["AIYORI_HUB_DATA"] = self.old
+
+    def _seed_anime_ep1(self, name: str = "[SubGrupo] My Show - 01 (1080p).mkv"):
+        p = self.lib / name
+        p.write_bytes(b"v" * 200)
+        db = self.app.state.db
+        db.media_put({"id": 9001, "title": {"romaji": "My Show", "english": "My Show"}, "episodes": 12})
+        from hub.scanner import parse_path
+        rel = parse_path(p)
+        fid = db.file_upsert(p, {"title": rel.title, "episode": 1, "season": None,
+                                 "group": "SubGrupo", "resolution": "1080p"})
+        db.set_match(fid, 9001, locked=True, score=1.0)
+        return fid, p
+
+    def test_config_validation_and_lan_block(self):
+        from fastapi.testclient import TestClient
+        r = self.client.post("/api/config", json={"downloads": {"auto_next_enabled": True,
+                                                                "auto_next_stream_limit": "9999K"}})
+        self.assertEqual(r.status_code, 400)
+        r2 = self.client.post("/api/config", json={"cinema": {"auto_next_stream_limit": "3000K"}})
+        self.assertEqual(r2.status_code, 200)
+        cfg = self.client.get("/api/config").json()
+        self.assertTrue(cfg["downloads"]["auto_next_enabled"])
+        self.assertEqual(cfg["downloads"]["auto_next_stream_limit"], "1500K")
+        self.assertEqual(cfg["cinema"]["auto_next_stream_limit"], "3000K")
+
+        self.client.post("/api/config", json={"lan_enabled": True})
+        remote = TestClient(self.app, client=("192.168.0.55", 50011))
+        self.assertIn(remote.post("/api/config", json={"downloads": {"auto_next_enabled": False}}).status_code,
+                      (401, 403))
+
+    def test_local_trigger_and_prewarm_and_dedupe(self):
+        fid, _ = self._seed_anime_ep1()
+        an = self.app.state.auto_next
+        prewarm_calls = []
+
+        async def fake_prewarm_req(nfid, opts):
+            prewarm_calls.append((nfid, opts))
+            self.app.state.prewarm.fid = nfid
+            self.app.state.prewarm.state = "ready"
+            self.app.state.prewarm.percent = 100
+            return self.app.state.prewarm.view()
+
+        async def fake_search(media, ep):
+            return [
+                {"uri": "magnet:?xt=urn:btih:" + "a" * 40, "title": f"[Outro] My Show - {ep:02d} (720p).mkv",
+                 "group": "Outro", "resolution": "720p", "episode": ep, "is_batch": False, "seeders": 90, "match": 1.0},
+                {"uri": "magnet:?xt=urn:btih:" + "b" * 40, "title": f"[SubGrupo] My Show - {ep:02d} (1080p).mkv",
+                 "group": "SubGrupo", "resolution": "1080p", "episode": ep, "is_batch": False, "seeders": 12, "match": 1.0},
+            ]
+
+        an.search_anime_next = fake_search
+        self.app.state.prewarm.request = fake_prewarm_req
+
+        # < 45% não dispara
+        low = self.client.post("/api/player/auto-next/trigger", json={"file_id": fid, "progress": 0.44}).json()
+        self.assertEqual(low["state"], "idle")
+
+        # >= 45% em arquivo local dispara com max-download-limit="0" (sem throttle) e opts de proteção
+        res = self.client.post("/api/player/auto-next/trigger", json={"file_id": fid, "progress": 0.45}).json()
+        self.assertEqual(res["state"], "full_speed")
+        self.assertEqual(res["next_episode"], 2)
+        add_calls = [p for m, p in self.aria2.calls if m == "aria2.addUri"]
+        self.assertTrue(add_calls)
+        self.assertIn("b" * 40, add_calls[0][0][0])   # escolheu mesmo fansub/qualidade
+        self.assertEqual(add_calls[0][1]["bt-max-peers"], "15")
+        self.assertEqual(add_calls[0][1]["max-upload-limit"], "100K")
+        self.assertEqual(add_calls[0][1]["max-download-limit"], "0")
+
+        # Deduplicação: chamar de novo não cria 2º download nem Ep 3
+        res2 = self.client.post("/api/player/auto-next/trigger", json={"file_id": fid, "progress": 0.80}).json()
+        self.assertEqual(res2["dl_id"], res["dl_id"])
+        self.assertEqual(len([m for m, _ in self.aria2.calls if m == "aria2.addUri"]), 1)
+
+        # Simula conclusão do download -> engatilha Prewarm e estado vira ready
+        ep2_path = self.lib / "[SubGrupo] My Show - 02 (1080p).mkv"
+        ep2_path.write_bytes(b"v" * 200)
+        ep2_fid = self.app.state.db.file_upsert(ep2_path, {"title": "My Show", "episode": 2, "group": "SubGrupo",
+                                                           "resolution": "1080p"})
+        self.app.state.db.set_match(ep2_fid, 9001, locked=True, score=1.0)
+        self.app.state.db.dl_update(res["dl_id"], status="downloaded", file_id=ep2_fid, file_path=str(ep2_path))
+
+        async def _finish():
+            await an.on_download_complete(self.app.state.db.dl_get(res["dl_id"]))
+
+        asyncio.run(_finish())
+        self.assertEqual(len(prewarm_calls), 1)
+        self.assertEqual(prewarm_calls[0][0], ep2_fid)
+        st = self.client.get("/api/player/auto-next/status", params={"file_id": fid}).json()
+        self.assertEqual(st["state"], "ready")
+
+        # Novo trigger com Ep 2 já na biblioteca local retorna already_local
+        an._job = None
+        again = self.client.post("/api/player/auto-next/trigger", json={"file_id": fid, "progress": 0.6}).json()
+        self.assertEqual(again["state"], "already_local")
+
+    def test_streaming_throttle_promote_and_stall_pause_resume(self):
+        from hub.cinema_stream import Session
+        sid = "a" * 20
+        sess = Session(sid, {
+            "stream": {"kind": "torrent", "infoHash": "c" * 40, "fileIdx": 0,
+                       "filename": "Show.S01E01.1080p.WEB-DL.Dual.PT-BR-GrupX.mkv"},
+            "title": "Show S01E01", "key": "tv:100", "mtype": "series", "vid": "tt100:1:1",
+            "season": 1, "episode": 1, "addon": "Torrentio",
+        })
+        sess.engine = "aria2"
+        sess.gid = "streamgid1"
+        sess.filename = "Show.S01E01.1080p.WEB-DL.Dual.PT-BR-GrupX.mkv"
+        sess.status = {"status": "active", "totalLength": "1000", "completedLength": "700"}
+        self.app.state.streams.sessions[sid] = sess
+
+        # Patch get_file / stream_download_ratio
+        async def ratio(_sid):
+            if sess.status.get("status") == "complete":
+                return 1.0
+            return int(sess.status["completedLength"]) / int(sess.status["totalLength"])
+
+        self.app.state.streams.stream_download_ratio = ratio
+        self.app.state.auto_next.poll_interval = 0.05
+
+        # Prepara arquivo dummy só para get_file(sid) passar como no fluxo de Cinema
+        self.app.state.db.tmdb_media_upsert({"tmdb_key": "tv:100", "media_type": "series", "id": "tt100",
+                                             "title": "Show", "original_title": "Show", "year": 2024,
+                                             "imdb_id": "tt100"})
+
+        async def _scenario():
+            # < 85% baixado -> bloqueado em waiting_stream
+            sess.status["completedLength"] = "700"
+            blocked = await self.app.state.auto_next.trigger(sid, 0.50)
+            self.assertEqual(blocked["state"], "waiting_stream")
+
+            # >= 85% baixado -> inicia throttled com max-download-limit="1500K"
+            sess.status["completedLength"] = "900"
+            started = await self.app.state.auto_next.trigger(sid, 0.50)
+            self.assertEqual(started["state"], "throttled")
+            self.assertEqual(started["bandwidth_limit"], "1500K")
+            add_calls = [p for m, p in self.aria2.calls if m == "aria2.addUri"]
+            self.assertIn("2" * 40, add_calls[-1][0][0])   # escolheu 1080p PT-BR
+            self.assertEqual(add_calls[-1][1]["max-download-limit"], "1500K")
+            self.assertEqual(add_calls[-1][1]["bt-max-peers"], "15")
+            self.assertEqual(add_calls[-1][1]["max-upload-limit"], "100K")
+
+            # Stall (waiting >= 2s) -> aria2.pause -> paused_on_stall
+            paused = await self.app.state.auto_next.set_stall(sid, True)
+            self.assertEqual(paused["state"], "paused_on_stall")
+            self.assertTrue(any(m == "aria2.pause" for m, _ in self.aria2.calls))
+
+            # Recuperação (playing) -> aria2.unpause -> throttled novamente
+            resumed = await self.app.state.auto_next.set_stall(sid, False)
+            self.assertEqual(resumed["state"], "throttled")
+            self.assertTrue(any(m == "aria2.unpause" for m, _ in self.aria2.calls))
+
+            # Episódio atual atinge 100% -> aria2.changeOption libera para "0"
+            sess.status = {"status": "complete", "totalLength": "1000", "completedLength": "1000"}
+            for _ in range(30):
+                await asyncio.sleep(0.05)
+                if self.app.state.auto_next.view(sid)["state"] == "full_speed":
+                    break
+            self.assertEqual(self.app.state.auto_next.view(sid)["state"], "full_speed")
+            self.assertEqual(self.app.state.auto_next.view(sid)["bandwidth_limit"], "0")
+            self.assertTrue(any(m == "aria2.changeOption" and p[1].get("max-download-limit") == "0"
+                                for m, p in self.aria2.calls))
+            await self.app.state.auto_next.close()
+
+        asyncio.run(_scenario())
+
+    def test_low_disk_space_and_already_queued_guardrails(self):
+        fid, _ = self._seed_anime_ep1()
+        an = self.app.state.auto_next
+        an.disk_usage = lambda _p: shutil._ntuple_diskusage(100 * 1024 ** 3, 98 * 1024 ** 3, 2 * 1024 ** 3)
+        low = self.client.post("/api/player/auto-next/trigger", json={"file_id": fid, "progress": 0.6}).json()
+        self.assertEqual(low["state"], "low_disk_space")
+
+        an.disk_usage = lambda _p: shutil._ntuple_diskusage(100 * 1024 ** 3, 50 * 1024 ** 3, 50 * 1024 ** 3)
+        self.app.state.db.dl_insert({"gid": "q1", "anilist_id": 9001, "episode_number": 2, "title": "My Show - 02",
+                                     "source_uri": "magnet:?xt=urn:btih:" + "d" * 40, "dest_dir": str(self.lib),
+                                     "status": "downloading"})
+        queued = self.client.post("/api/player/auto-next/trigger", json={"file_id": fid, "progress": 0.6}).json()
+        self.assertEqual(queued["state"], "already_queued")
+
+
+class DiscordRPCTests(unittest.TestCase):
+    def setUp(self):
+        self.data = TMP / f"discord_{uuid.uuid4().hex[:8]}"
+        self.data.mkdir(parents=True, exist_ok=True)
+        self.prev_data = os.environ.get("AIYORI_HUB_DATA")
+        os.environ["AIYORI_HUB_DATA"] = str(self.data)
+        self.frames: list[tuple[int, dict]] = []
+        self.closed_transports = 0
+
+    def tearDown(self):
+        if self.prev_data is None:
+            os.environ.pop("AIYORI_HUB_DATA", None)
+        else:
+            os.environ["AIYORI_HUB_DATA"] = self.prev_data
+        shutil.rmtree(self.data, ignore_errors=True)
+
+    def _make_fake_transport(self):
+        frames = self.frames
+        outer = self
+
+        class FakeTransport:
+            def __init__(self):
+                self._buf = bytearray()
+                self.closed = False
+
+            def write(self, data: bytes) -> None:
+                from hub import discord_rpc as drpc
+                op, payload = drpc.decode_frame(data)
+                frames.append((op, payload))
+                resp = {"evt": "READY", "cmd": "DISPATCH"} if op == drpc.OP_HANDSHAKE else {"cmd": "SET_ACTIVITY", "evt": None}
+                self._buf.extend(drpc.encode_frame(drpc.OP_FRAME, resp))
+
+            def read_exact(self, n: int) -> bytes:
+                if len(self._buf) < n:
+                    raise EOFError("buffer vazio")
+                out = bytes(self._buf[:n])
+                del self._buf[:n]
+                return out
+
+            def close(self) -> None:
+                if not self.closed:
+                    self.closed = True
+                    outer.closed_transports += 1
+
+        return FakeTransport()
+
+    def test_framing_and_activity_builders(self):
+        import struct
+        from hub import discord_rpc as drpc
+
+        raw = drpc.encode_frame(drpc.OP_HANDSHAKE, {"v": 1, "client_id": "123456789012345678"})
+        op, length = struct.unpack("<II", raw[:8])
+        self.assertEqual(op, drpc.OP_HANDSHAKE)
+        self.assertEqual(length, len(raw) - 8)
+        dec_op, dec_payload = drpc.decode_frame(raw)
+        self.assertEqual(dec_op, drpc.OP_HANDSHAKE)
+        self.assertEqual(dec_payload["client_id"], "123456789012345678")
+
+        base_cfg = {"show_poster": True, "show_timestamps": True, "hide_when_paused": False}
+        # Anime tocando -> timestamps presentes + capa HTTPS
+        act = drpc.build_activity({
+            "kind": "anime", "title": "Frieren", "episode": 4,
+            "poster_url": "https://s4.anilist.co/cover.jpg",
+            "position": 120, "duration": 1440, "paused": False,
+        }, base_cfg, now=10_000.0)
+        self.assertEqual(act["type"], 3)
+        self.assertEqual(act["details"], "Frieren")
+        self.assertEqual(act["state"], "Episódio 4")
+        self.assertEqual(act["timestamps"], {"start": 9880, "end": 11320})
+        self.assertEqual(act["assets"]["large_image"], "https://s4.anilist.co/cover.jpg")
+
+        # Anime pausado -> sem timestamps; hide_when_paused -> None
+        act_p = drpc.build_activity({
+            "kind": "anime", "title": "Frieren", "episode": 4,
+            "position": 120, "duration": 1440, "paused": True,
+        }, base_cfg, now=10_000.0)
+        self.assertEqual(act_p["state"], "Episódio 4 · Pausado")
+        self.assertNotIn("timestamps", act_p)
+        self.assertEqual(act_p["assets"]["large_image"], drpc.DEFAULT_ASSET_KEY)
+        self.assertIsNone(drpc.build_activity(
+            {"kind": "anime", "title": "Frieren", "paused": True},
+            {**base_cfg, "hide_when_paused": True},
+        ))
+
+        # Filme (Cinema) com ano
+        act_m = drpc.build_activity({
+            "kind": "movie", "title": "Spirited Away", "year": 2001,
+            "poster_url": "http://insecure.example/x.jpg", "paused": False,
+        }, base_cfg)
+        self.assertEqual(act_m["details"], "Spirited Away (2001)")
+        self.assertEqual(act_m["state"], "Filme")
+        self.assertEqual(act_m["assets"]["large_image"], drpc.DEFAULT_ASSET_KEY)  # rejeita http://
+
+        # Série (Cinema)
+        act_s = drpc.build_activity({
+            "kind": "series", "title": "Dark", "season": 1, "episode": 2,
+            "episode_title": "Lies", "paused": False,
+        }, base_cfg)
+        self.assertEqual(act_s["details"], "Dark")
+        self.assertEqual(act_s["state"], "S01E02 · Lies")
+
+    def test_manager_handshake_debounce_clear_and_silent_fail(self):
+        from hub import discord_rpc as drpc
+
+        cfg = {"discord_rpc": {
+            "enabled": True, "client_id": "123456789012345678",
+            "show_poster": True, "show_timestamps": True, "show_cinema": True, "hide_when_paused": False,
+        }}
+        mgr = drpc.DiscordRPCManager(lambda: cfg, transport_factory=self._make_fake_transport, debounce_sec=0.08)
+        try:
+            self.assertTrue(mgr.update({"kind": "anime", "title": "Bocchi", "episode": 1, "position": 10, "duration": 1400, "paused": False}, event="play"))
+            time.sleep(0.15)
+            # Handshake + SET_ACTIVITY
+            self.assertGreaterEqual(len(self.frames), 2)
+            self.assertEqual(self.frames[0][0], drpc.OP_HANDSHAKE)
+            self.assertEqual(self.frames[1][1]["cmd"], "SET_ACTIVITY")
+            self.assertEqual(self.frames[1][1]["args"]["activity"]["type"], 3)
+
+            # Debounce de seek: 3 seeks rápidos viram apenas 1 envio
+            before = len(self.frames)
+            for pos in (100, 200, 300):
+                mgr.update({"kind": "anime", "title": "Bocchi", "episode": 1, "position": pos, "duration": 1400, "paused": False}, event="seek")
+            time.sleep(0.22)
+            self.assertEqual(len(self.frames) - before, 1)
+
+            # Clear envia activity: None
+            mgr.clear()
+            time.sleep(0.12)
+            self.assertIsNone(self.frames[-1][1]["args"]["activity"])
+        finally:
+            mgr.close()
+        self.assertGreaterEqual(self.closed_transports, 1)
+
+        # Sem pipe disponível -> falha silenciosa sem exceção
+        mgr_none = drpc.DiscordRPCManager(lambda: cfg, transport_factory=lambda: None, debounce_sec=0.01)
+        try:
+            mgr_none.update({"kind": "anime", "title": "Silent", "paused": False}, event="play")
+            time.sleep(0.1)
+            st = mgr_none.status()
+            self.assertFalse(st["connected"])
+            self.assertEqual(st["state"], "disconnected")
+        finally:
+            mgr_none.close()
+
+    def test_config_endpoints_lan_guard_and_i18n_parity(self):
+        from fastapi.testclient import TestClient
+        from hub import server as srvmod
+        from hub import network as netmod
+
+        app = srvmod.create_app(discord_transport=self._make_fake_transport)
+        with TestClient(app) as client:
+            # Config padrão
+            cfg0 = client.get("/api/config").json()
+            self.assertIn("discord_rpc", cfg0)
+            self.assertFalse(cfg0["discord_rpc"]["enabled"])
+
+            # Client ID inválido -> 400
+            bad = client.post("/api/config", json={"discord_rpc": {"enabled": True, "client_id": "abc"}})
+            self.assertEqual(bad.status_code, 400)
+
+            # Salvar config válida e persistir
+            ok = client.post("/api/config", json={"discord_rpc": {
+                "enabled": True, "client_id": "123456789012345678",
+                "show_poster": True, "show_timestamps": True, "show_cinema": False, "hide_when_paused": True,
+            }})
+            self.assertEqual(ok.status_code, 200)
+            saved = client.get("/api/config").json()["discord_rpc"]
+            self.assertTrue(saved["enabled"])
+            self.assertEqual(saved["client_id"], "123456789012345678")
+            self.assertFalse(saved["show_cinema"])
+            self.assertTrue(saved["hide_when_paused"])
+
+            # Cinema ignorado silenciosamente quando show_cinema=False
+            r_cin = client.post("/api/discord/presence", json={"kind": "movie", "is_cinema": True, "title": "Dune"})
+            self.assertEqual(r_cin.status_code, 200)
+            self.assertEqual(r_cin.json().get("ignored"), "cinema_disabled")
+
+            # Anime local funciona
+            r_ani = client.post("/api/discord/presence", json={"kind": "anime", "title": "Frieren", "episode": 1, "duration": 1400, "position": 30, "paused": False})
+            self.assertEqual(r_ani.status_code, 200)
+            self.assertTrue(r_ani.json().get("sent"))
+
+            # Habilitar LAN e testar cliente remoto pareado
+            client.post("/api/config", json={"lan_enabled": True})
+            info = client.get("/api/network/info").json()
+            lan_client = TestClient(app, client=("192.168.1.55", 51234))
+            pair = lan_client.post("/pair", content=f"pin={info['pin']}", follow_redirects=False,
+                                   headers={"Content-Type": "application/x-www-form-urlencoded"})
+            self.assertEqual(pair.status_code, 303)
+            # Mutação de config pela LAN continua bloqueada (403)
+            lan_cfg = lan_client.post("/api/config", json={"discord_rpc": {"enabled": False}})
+            self.assertEqual(lan_cfg.status_code, 403)
+            # Presence e clear vindos da LAN são ignorados silenciosamente (200)
+            lan_pres = lan_client.post("/api/discord/presence", json={"kind": "anime", "title": "Phone"})
+            self.assertEqual(lan_pres.status_code, 200)
+            self.assertEqual(lan_pres.json().get("ignored"), "lan")
+            lan_clr = lan_client.post("/api/discord/clear")
+            self.assertEqual(lan_clr.status_code, 200)
+            self.assertEqual(lan_clr.json().get("ignored"), "lan")
+
+        # Paridade 100% em web/lang/{pt-BR,en,es,ja}.js
+        lang_dir = Path(__file__).resolve().parent.parent / "web" / "lang"
+        key_re = re.compile(r'^\s*"([^"]+)"\s*:', re.MULTILINE)
+        dicts = {p.stem: set(key_re.findall(p.read_text(encoding="utf-8"))) for p in sorted(lang_dir.glob("*.js"))}
+        self.assertEqual(set(dicts.keys()), {"pt-BR", "en", "es", "ja"})
+        base_keys = dicts["pt-BR"]
+        for lang_name, keys in dicts.items():
+            self.assertEqual(keys, base_keys, f"Divergência de chaves i18n em {lang_name}.js")
+
+
+class FakeQueueEngine:
+    """Motor falso da fila: registra a 1ª fala de cada lote e pode ser travado por `gate`."""
+
+    def __init__(self, gate: asyncio.Event | None = None, fail=None, blank=()):
+        self.calls: list[str] = []
+        self.contexts: list[list[str]] = []
+        self.gate = gate
+        self.fail = fail
+        self.blank = set(blank)
+        self.started = asyncio.Event()
+
+    async def translate_batch(self, texts, context, source, target, glossary=None):
+        self.calls.append(texts[0])
+        self.contexts.append(list(context))
+        self.started.set()
+        if self.gate is not None:
+            await self.gate.wait()
+        if self.fail is not None:
+            exc = self.fail(len(self.calls))
+            if exc is not None:
+                raise exc
+        return ["" if t in self.blank else t.upper() for t in texts]
+
+
+class TestTranslateQueue(unittest.TestCase):
+    KEY = ("f1", "s0", "pt-BR")
+
+    @staticmethod
+    def lines(n: int, prefix: str = "l") -> list[str]:
+        return [f"{prefix}{i}" for i in range(n)]
+
+    def setUp(self):
+        self.completed: list[tuple] = []
+
+    def queue(self):
+        from hub.translate_queue import TranslationQueue
+        return TranslationQueue(lambda key, tr: self.completed.append((key, list(tr))))
+
+    def test_focus_orders_batches(self):
+        async def go():
+            q, eng = self.queue(), FakeQueueEngine()
+            job = q.ensure(self.KEY, self.lines(250), "en", "pt-BR", eng, None, focus=160)
+            snap = await q.wait_done(job)
+            q.close()
+            return eng, snap
+        eng, snap = run(go())
+        self.assertEqual(eng.calls, ["l150", "l200", "l100", "l50", "l0"])
+        self.assertEqual(eng.contexts[0], [f"l{i}" for i in range(144, 150)])
+        self.assertEqual(eng.contexts[-1], [])
+        self.assertEqual(snap["tr"][160], "L160")
+        self.assertEqual(len(self.completed), 1)
+
+    def test_same_key_is_deduplicated(self):
+        async def go():
+            q, eng = self.queue(), FakeQueueEngine()
+            a = q.ensure(self.KEY, self.lines(250), "en", "pt-BR", eng, None)
+            b = q.ensure(self.KEY, self.lines(250), "en", "pt-BR", eng, None)
+            self.assertIs(a, b)
+            await asyncio.gather(q.wait_done(a), q.wait_done(b))
+            q.close()
+            return eng
+        eng = run(go())
+        self.assertEqual(len(eng.calls), 5)
+        self.assertEqual(len(self.completed), 1)
+
+    def test_seek_reprioritizes(self):
+        async def go():
+            gate = asyncio.Event()
+            q, eng = self.queue(), FakeQueueEngine(gate=gate)
+            job = q.ensure(self.KEY, self.lines(250), "en", "pt-BR", eng, None, focus=0)
+            await eng.started.wait()
+            q.ensure(self.KEY, self.lines(250), "en", "pt-BR", eng, None, focus=210)
+            gate.set()
+            await q.wait_done(job)
+            q.close()
+            return eng
+        eng = run(go())
+        self.assertEqual(eng.calls[:2], ["l0", "l200"])
+        self.assertEqual(len(eng.calls), 5)
+
+    def test_snapshot_progress(self):
+        async def go():
+            first_gate, rest_gate = asyncio.Event(), asyncio.Event()
+            q, eng = self.queue(), FakeQueueEngine(gate=first_gate)
+            job = q.ensure(self.KEY, self.lines(250), "en", "pt-BR", eng, None)
+            await eng.started.wait()
+            before = job.snapshot()
+            eng.gate = rest_gate
+            first_gate.set()
+            first = await q.wait_index(job, 0, 5)
+            rest_gate.set()
+            last = await q.wait_done(job)
+            q.close()
+            return before, first, last
+        before, first, last = run(go())
+        self.assertEqual((before["done"], before["state"]), (0, "running"))
+        self.assertEqual((first["done"], first["total"]), (1, 5))
+        self.assertEqual(first["tr"][0], "L0")
+        self.assertEqual(first["tr"][50], "")
+        self.assertEqual(last["state"], "done")
+        self.assertEqual((last["done"], last["missing"]), (5, 0))
+
+    def test_foreground_preempts_background(self):
+        async def go():
+            gate = asyncio.Event()
+            q, eng = self.queue(), FakeQueueEngine(gate=gate)
+            b = q.ensure(("fb", "s0", "pt-BR"), self.lines(150, "b"), "en", "pt-BR", eng, None, foreground=False)
+            await eng.started.wait()
+            a = q.ensure(("fa", "s0", "pt-BR"), self.lines(100, "a"), "en", "pt-BR", eng, None)
+            gate.set()
+            await asyncio.gather(q.wait_done(a), q.wait_done(b))
+            q.close()
+            return eng
+        eng = run(go())
+        self.assertEqual(eng.calls, ["b0", "a0", "a50", "b50", "b100"])
+
+    def test_first_batch_error_sets_state(self):
+        async def go():
+            q = self.queue()
+            eng = FakeQueueEngine(fail=lambda n: EngineError("sem cota"))
+            job = q.ensure(self.KEY, self.lines(250), "en", "pt-BR", eng, None)
+            snap = await q.wait_index(job, 0, 5)
+            again = q.ensure(self.KEY, self.lines(250), "en", "pt-BR", eng, None)
+            q.close()
+            return eng, snap, job, again
+        eng, snap, job, again = run(go())
+        self.assertEqual(snap["state"], "error")
+        self.assertEqual(snap["error"], "sem cota")
+        self.assertEqual(len(eng.calls), 1)
+        self.assertIsNot(job, again)
+        self.assertEqual(self.completed, [])
+
+    def test_later_batch_error_keeps_translated(self):
+        async def go():
+            q = self.queue()
+            eng = FakeQueueEngine(fail=lambda n: EngineError("cota acabou") if n == 2 else None)
+            job = q.ensure(self.KEY, self.lines(250), "en", "pt-BR", eng, None)
+            snap = await q.wait_done(job)
+            await asyncio.sleep(0)
+            q.close()
+            return eng, snap
+        eng, snap = run(go())
+        self.assertEqual((snap["state"], snap["error"]), ("error", "cota acabou"))
+        self.assertEqual(snap["tr"][:50], [f"L{i}" for i in range(50)])
+        self.assertEqual(snap["tr"][50:], [""] * 200)
+        self.assertEqual(len(eng.calls), 2)
+        self.assertEqual(self.completed, [])
+
+    def test_first_batch_all_empty_is_error(self):
+        async def go():
+            q = self.queue()
+            eng = FakeQueueEngine(blank=self.lines(250))
+            job = q.ensure(self.KEY, self.lines(250), "en", "pt-BR", eng, None)
+            snap = await q.wait_done(job)
+            q.close()
+            return eng, snap
+        eng, snap = run(go())
+        self.assertEqual(snap["state"], "error")
+        self.assertEqual(snap["error"], "o provedor não devolveu uma tradução utilizável; tente outro modelo.")
+        self.assertEqual(len(eng.calls), 1)
+        self.assertEqual(self.completed, [])
+
+    def test_missing_not_completed(self):
+        async def go():
+            q, eng = self.queue(), FakeQueueEngine(blank={"l3"})
+            job = q.ensure(self.KEY, self.lines(120), "en", "pt-BR", eng, None)
+            snap = await q.wait_done(job)
+            again = q.ensure(self.KEY, self.lines(120), "en", "pt-BR", eng, None)
+            q.cancel(self.KEY)
+            q.close()
+            return snap, job, again
+        snap, job, again = run(go())
+        self.assertEqual((snap["state"], snap["missing"]), ("done", 1))
+        self.assertEqual(snap["tr"][3], "")
+        self.assertIsNot(job, again)
+        self.assertEqual(self.completed, [])
+
+    def test_cancel_discards_job(self):
+        async def go():
+            gate = asyncio.Event()
+            q, eng = self.queue(), FakeQueueEngine(gate=gate)
+            job = q.ensure(self.KEY, self.lines(250), "en", "pt-BR", eng, None)
+            await eng.started.wait()
+            q.cancel(self.KEY)
+            waited = await q.wait_done(job)
+            gate.set()
+            for _ in range(10):
+                await asyncio.sleep(0)
+            again = q.ensure(self.KEY, self.lines(250), "en", "pt-BR", eng, None)
+            q.close()
+            return eng, job, waited, again
+        eng, job, waited, again = run(go())
+        self.assertEqual((waited["state"], waited["error"]), ("error", "cancelado"))
+        self.assertEqual(job.snapshot()["tr"], [""] * 250)
+        self.assertEqual(eng.calls[:1], ["l0"])
+        self.assertEqual(self.completed, [])
+        self.assertIsNot(job, again)
+
+    def test_focus_out_of_range(self):
+        async def go():
+            q = self.queue()
+            e1, e2 = FakeQueueEngine(), FakeQueueEngine()
+            j1 = q.ensure(("a", "s0", "pt-BR"), self.lines(120), "en", "pt-BR", e1, None, focus=-5)
+            await q.wait_done(j1)
+            j2 = q.ensure(("b", "s0", "pt-BR"), self.lines(120), "en", "pt-BR", e2, None, focus=10_000)
+            await q.wait_done(j2)
+            snap = await q.wait_index(j2, 10_000, 1)
+            q.close()
+            return e1, e2, snap
+        e1, e2, snap = run(go())
+        self.assertEqual(e1.calls, ["l0", "l50", "l100"])
+        self.assertEqual(e2.calls, ["l100", "l50", "l0"])
+        self.assertEqual(snap["state"], "done")
+
+    def test_wait_index_timeout_and_close_release_waiters(self):
+        async def go():
+            gate = asyncio.Event()
+            q, eng = self.queue(), FakeQueueEngine(gate=gate)
+            job = q.ensure(self.KEY, self.lines(100), "en", "pt-BR", eng, None)
+            snap = await q.wait_index(job, 0, 0.05)
+            waiter = asyncio.ensure_future(q.wait_done(job))
+            await asyncio.sleep(0)
+            q.close()
+            done = await asyncio.wait_for(waiter, 1)
+            gate.set()
+            return snap, done
+        snap, done = run(go())
+        self.assertEqual((snap["state"], snap["done"]), ("running", 0))
+        self.assertEqual(done["state"], "error")
+
+    def test_non_iterable_batch_does_not_kill_runner(self):
+        class BrokenThenOkEngine:
+            async def translate_batch(self, texts, context, source, target, glossary=None):
+                if texts and texts[0] == "bad0":
+                    return None
+                return [f"ok:{t}" for t in texts]
+
+        async def go():
+            q, eng = self.queue(), BrokenThenOkEngine()
+            bad = q.ensure(("bad", "s0", "pt-BR"), ["bad0", "bad1"], "en", "pt-BR", eng, None)
+            s_bad = await q.wait_done(bad)
+            ok = q.ensure(("ok", "s0", "pt-BR"), ["hi"], "en", "pt-BR", eng, None)
+            s_ok = await q.wait_done(ok)
+            q.close()
+            return s_bad, s_ok
+
+        s_bad, s_ok = run(go())
+        self.assertEqual(s_bad["state"], "error")
+        self.assertEqual(s_ok["state"], "done")
+        self.assertEqual(s_ok["tr"], ["ok:hi"])
+
+
+class TestReleaseQARegressions(unittest.TestCase):
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def test_installer_iss_icon_paths_valid_for_pyinstaller_onedir(self):
+        iss_path = self.ROOT / "build" / "installer.iss"
+        if iss_path.exists():
+            iss = iss_path.read_text(encoding="utf-8")
+            # PyInstaller 6 --onedir places datas in _internal/, never directly in {app}\web\
+            self.assertNotIn(r"{app}\web\favicon.ico", iss)
+            self.assertIn(r'IconFilename: "{app}\{#MyAppExeName}"', iss)
+        else:
+            # v2.0.0+: instalador migrado para Tauri v2 NSIS
+            conf = json.loads((self.ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
+            self.assertIn("nsis", conf.get("bundle", {}).get("targets", []))
+            icons = conf.get("bundle", {}).get("icon", [])
+            self.assertTrue(icons, "tauri.conf.json deve declarar ícones do bundle")
+            for rel in icons:
+                self.assertTrue((self.ROOT / "src-tauri" / rel).exists(), f"Ícone ausente: {rel}")
+
+    def test_ui_zero_color_emojis(self):
+        import re
+        emoji_re = re.compile(r"[\U0001F000-\U0001FAFF\uFE0F]")
+        web = self.ROOT / "web"
+        files = list(web.glob("*.html")) + list(web.glob("*.js")) + list((web / "lang").glob("*.js"))
+        hits = []
+        for fp in files:
+            m = emoji_re.findall(fp.read_text(encoding="utf-8"))
+            if m:
+                hits.append((fp.name, m))
+        self.assertEqual(hits, [], f"Emojis coloridos encontrados na UI: {hits}")
+
+    def test_aria2_install_hint_matches_installer_bat(self):
+        from hub.downloaders.aria2 import INSTALL_HINT
+        self.assertNotIn("/aria2", INSTALL_HINT)
+
+    def test_player_skips_hls_for_local_remux(self):
+        js = (self.ROOT / "web" / "player.js").read_text(encoding="utf-8")
+        self.assertIn("S.info.mode === 'transcode'", js)
+        self.assertNotIn("const direct = audio == null && S.info && S.info.mode === 'direct';", js)
+
+    def test_light_theme_hero_and_watch_card_mobile_css(self):
+        css = (self.ROOT / "web" / "styles.css").read_text(encoding="utf-8")
+        pcss = (self.ROOT / "web" / "player.css").read_text(encoding="utf-8")
+        self.assertIn('html[data-theme="light"] .hero-text .chip.accent', css)
+        self.assertIn('html[data-theme="light"] .hero-genres .pill', css)
+        self.assertIn("@media (max-width: 767px) { .watch-card { left: 12px; right: 12px;", css)
+        self.assertNotIn("rgba(168, 196, 236", pcss)
+        self.assertNotIn("rgba(143, 227, 191", pcss)
+
+
+class TestPreReleaseHardening(unittest.TestCase):
+    """Fechamento pré-release: event loop livre (SSL), corrida no Cinema e pip órfão do Kokoro."""
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def test_shared_ssl_context_reused_and_client_is_cheap(self):
+        import time
+        from hub import httpclient
+        ctx = httpclient.ssl_context()
+        self.assertIs(httpclient.ssl_context(), ctx)
+
+        async def build():
+            t = time.perf_counter()
+            for _ in range(5):
+                c = httpclient.async_client(timeout=5)
+                await c.aclose()
+            return (time.perf_counter() - t) / 5 * 1000
+        # antes: ~150–230 ms por cliente (certifi carregado de forma síncrona no event loop)
+        self.assertLess(asyncio.run(build()), 20.0)
+        mock_t = httpx.MockTransport(lambda req: httpx.Response(204))
+
+        async def via_transport():
+            async with httpclient.async_client(transport=mock_t) as c:
+                return (await c.get("https://feed.example/x")).status_code
+        self.assertEqual(asyncio.run(via_transport()), 204)   # transport de teste continua valendo
+
+    def test_no_per_call_asyncclient_left_in_outbound_modules(self):
+        mods = ["anilist", "anizip", "anime_ids", "tmdb", "standalone_engine", "subtitles", "cinema_settings",
+                "maintenance", "cinema_stream", "stremio", "providers/base", "downloaders/torrent"]
+        for m in mods:
+            src = (self.ROOT / "hub" / f"{m}.py").read_text(encoding="utf-8")
+            self.assertNotIn("httpx.AsyncClient(", src, m)
+            self.assertIn("async_client(", src, m)
+
+    def test_cinema_concurrent_start_creates_single_session(self):
+        from hub import cinema_stream
+        info = {"vid": "tt0133093", "title": "The Matrix", "key": "movie:tt0133093", "season": None, "episode": None,
+                "addon": "Test", "mtype": "movie",
+                "stream": {"kind": "torrent", "infoHash": HASH_A, "fileIdx": 1, "trackers": []}}
+
+        async def run():
+            cs = cinema_stream.CinemaStreams(Path(tempfile.mkdtemp(dir=TMP)) / "cs", lambda: None, lambda: "")
+            prepared = []
+
+            async def fake_prepare(s, raw):
+                prepared.append(s.sid)
+
+            async def slow_stop(sid):           # stop real faz rede/aria2: cede o loop no meio do start()
+                await asyncio.sleep(0.02)
+                cs.sessions.pop(sid, None)
+            cs._prepare, cs.stop = fake_prepare, slow_stop
+            cs.sessions["anterior"] = cinema_stream.Session("anterior", info)
+            a, b = await asyncio.gather(cs.start(info, "http://x"), cs.start(info, "http://x"))
+            await asyncio.sleep(0)
+            if cs._reaper:
+                cs._reaper.cancel()
+            return a, b, prepared, list(cs.sessions)
+        a, b, prepared, sessions = asyncio.run(run())
+        self.assertIs(a, b)
+        self.assertEqual(len(prepared), 1)          # sem a trava: 2 preparos → gid aria2 órfão
+        self.assertEqual(sessions, [a.sid])
+
+    def test_kokoro_pip_timeout_kills_process(self):
+        from hub import tts as ttsmod
+
+        class FakeProc:
+            returncode = None
+
+            def __init__(self):
+                self.killed = False
+                self.waited = False
+
+            def communicate(self, timeout=None):
+                raise subprocess.TimeoutExpired("pip", timeout)
+
+            def kill(self):
+                self.killed = True
+
+            def wait(self, timeout=None):
+                self.waited = True
+                return -9
+
+        root = Path(tempfile.mkdtemp(dir=TMP))
+        svc = ttsmod.TTSService(root / "cache", root / "models", lambda: {})
+        proc = FakeProc()
+        with mock.patch.object(ttsmod.subprocess, "Popen", return_value=proc), \
+                mock.patch.object(ttsmod.TTSService, "kokoro_pkg_installed", return_value=False), \
+                mock.patch.object(ttsmod.paths, "is_frozen", return_value=False):
+            svc._install_worker()
+        self.assertTrue(proc.killed and proc.waited)
+        self.assertIsNone(svc._install_proc)
+        st = svc._install_state
+        self.assertEqual(st["state"], "error", st)
+        self.assertIn("tempo esgotado", st["error"])
+
+
+class TestPreReleasePackage(unittest.TestCase):
+    def test_github_repo_configured_and_offline_safe(self):
+        from fastapi.testclient import TestClient
+        from hub import config as cfgmod
+        from hub.server import create_app
+
+        self.assertEqual(cfgmod.GITHUB_REPO, "lecheyes/Aiyori-Hub")
+        old = os.environ.get("AIYORI_HUB_DATA")
+        d = Path(tempfile.mkdtemp(dir=TMP))
+        os.environ["AIYORI_HUB_DATA"] = str(d)
+        try:
+            app = create_app(anilist_transport=httpx.MockTransport(offline_handler),
+                             update_transport=httpx.MockTransport(offline_handler))
+            with TestClient(app) as c:
+                r = c.get("/api/update/check")
+                self.assertEqual(r.status_code, 200)
+                self.assertFalse(r.json()["available"])
+        finally:
+            if old is None:
+                os.environ.pop("AIYORI_HUB_DATA", None)
+            else:
+                os.environ["AIYORI_HUB_DATA"] = old
+
+    def test_backup_strip_secrets_and_providers_roundtrip(self):
+        import io
+        import zipfile
+        from hub import maintenance
+
+        cfg = {
+            "llm": {"provider": "gemini", "keys": {"gemini": "sec-llm"}},
+            "subtitles": {"opensubtitles_key": "sec-os", "prefer_embedded": True},
+            "tmdb": {"api_key": "sec-tmdb"},
+            "discord_rpc": {"enabled": True, "client_id": "123456789012345678"},
+        }
+        stripped = maintenance.strip_secrets(cfg)
+        self.assertNotIn("keys", stripped["llm"])
+        self.assertNotIn("opensubtitles_key", stripped["subtitles"])
+        self.assertNotIn("api_key", stripped["tmdb"])
+        self.assertNotIn("client_id", stripped["discord_rpc"])
+        self.assertTrue(stripped["discord_rpc"]["enabled"])
+
+        src_dir = Path(tempfile.mkdtemp(dir=TMP))
+        dst_dir = Path(tempfile.mkdtemp(dir=TMP))
+        pdir = src_dir / "providers"
+        pdir.mkdir()
+        (pdir / "prowlarr.json").write_text(json.dumps({
+            "id": "prowlarr", "name": "Prowlarr", "driver": "torznab",
+            "url": "http://127.0.0.1:9696/1/api", "apikey": "torz-secret-99", "enabled": True,
+        }), encoding="utf-8")
+
+        db_src = Database(src_dir / "hub.db")
+        db_dst = Database(dst_dir / "hub.db")
+        try:
+            # 1) include_keys=False -> strips apikey from providers/prowlarr.json
+            z_no_keys = maintenance.build_backup(db_src, cfg, "1.0.0", include_keys=False, providers_dir=pdir)
+            with zipfile.ZipFile(io.BytesIO(z_no_keys)) as z:
+                self.assertIn("providers/prowlarr.json", z.namelist())
+                pdata = json.loads(z.read("providers/prowlarr.json").decode("utf-8"))
+                self.assertNotIn("apikey", pdata)
+                self.assertEqual(pdata["id"], "prowlarr")
+            saved_cfgs: list[dict] = []
+            res = maintenance.restore_backup(db_dst, dst_dir, z_no_keys, saved_cfgs.append)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["providers"], 1)
+            restored_p = json.loads((dst_dir / "providers" / "prowlarr.json").read_text(encoding="utf-8"))
+            self.assertNotIn("apikey", restored_p)
+
+            # 2) include_keys=True -> preserves apikey in providers/prowlarr.json
+            z_with_keys = maintenance.build_backup(db_src, cfg, "1.0.0", include_keys=True, providers_dir=pdir)
+            res2 = maintenance.restore_backup(db_dst, dst_dir, z_with_keys, saved_cfgs.append)
+            self.assertEqual(res2["providers"], 1)
+            restored_p2 = json.loads((dst_dir / "providers" / "prowlarr.json").read_text(encoding="utf-8"))
+            self.assertEqual(restored_p2["apikey"], "torz-secret-99")
+
+            # 3) Zip Slip rejection on providers/
+            bad_buf = io.BytesIO()
+            with zipfile.ZipFile(bad_buf, "w") as bz, zipfile.ZipFile(io.BytesIO(z_no_keys)) as oz:
+                for n in ("hub.db", "config.json", "metadata.json"):
+                    bz.writestr(n, oz.read(n))
+                bz.writestr("providers/../evil.json", b"{}")
+            with self.assertRaises(maintenance.BackupError):
+                maintenance.read_backup(bad_buf.getvalue())
+        finally:
+            db_src.close()
+            db_dst.close()
+
+    def test_watched_downloads_preview_and_cleanup_security(self):
+        from fastapi.testclient import TestClient
+        from hub import maintenance
+        from hub.server import create_app
+
+        work = Path(tempfile.mkdtemp(dir=TMP))
+        dl_dir = work / "downloads"
+        ext_dir = work / "external_lib"
+        (dl_dir / "ShowA").mkdir(parents=True)
+        ext_dir.mkdir(parents=True)
+
+        f_watched = dl_dir / "ShowA" / "ShowA - 01.mkv"
+        f_unwatched = dl_dir / "ShowA" / "ShowA - 02.mkv"
+        f_busy = dl_dir / "ShowA" / "ShowA - 03.mkv"
+        f_external = ext_dir / "External - 01.mkv"
+        f_watched.write_bytes(b"w" * 4096)
+        f_unwatched.write_bytes(b"u" * 2048)
+        f_busy.write_bytes(b"b" * 3072)
+        f_external.write_bytes(b"e" * 5120)
+
+        db = Database(work / "hub.db")
+        try:
+            fid_w = db.file_upsert(f_watched, {"title": "ShowA", "episode": 1, "media_id": 4242})
+            fid_u = db.file_upsert(f_unwatched, {"title": "ShowA", "episode": 2, "media_id": 4242})
+            fid_b = db.file_upsert(f_busy, {"title": "ShowA", "episode": 3, "media_id": 4242})
+            fid_e = db.file_upsert(f_external, {"title": "External", "episode": 1, "media_id": 7777})
+
+            db.progress_put(fid_w, 950, 1000)   # 95% -> watched
+            db.progress_put(fid_u, 400, 1000)   # 40% -> unwatched
+            db.progress_put(fid_b, 980, 1000)   # 98% -> watched, but busy
+            db.progress_put(fid_e, 990, 1000)   # 99% -> watched, but outside downloads_root
+
+            prev = maintenance.watched_cleanup_preview(db, dl_dir, busy_fids={fid_b})
+            self.assertEqual(prev, {"count": 1, "bytes": 4096})
+
+            res = maintenance.clean_watched_downloads(db, dl_dir, busy_fids={fid_b})
+            self.assertEqual(res["removed"], 1)
+            self.assertEqual(res["freed_bytes"], 4096)
+            self.assertEqual(res["count"], 0)
+
+            self.assertFalse(f_watched.exists())
+            self.assertTrue(f_unwatched.exists())
+            self.assertTrue(f_busy.exists())
+            self.assertTrue(f_external.exists())
+
+            # File record deleted, progress preserved so episode stays watched
+            self.assertIsNone(db.file_get(fid_w))
+            self.assertIsNotNone(db.progress_get(fid_w))
+            self.assertIn(1, db.watched_episodes(4242))
+        finally:
+            db.close()
+
+        # Also validate HTTP endpoints (/api/storage/watched/preview & /clear)
+        old = os.environ.get("AIYORI_HUB_DATA")
+        api_dir = Path(tempfile.mkdtemp(dir=TMP))
+        os.environ["AIYORI_HUB_DATA"] = str(api_dir)
+        try:
+            app = create_app(anilist_transport=httpx.MockTransport(offline_handler))
+            with TestClient(app) as c:
+                ep_file = api_dir / "downloads" / "Ep 01.mkv"
+                ep_file.parent.mkdir(parents=True, exist_ok=True)
+                ep_file.write_bytes(b"x" * 1024)
+                c.post("/api/config", json={"downloads": {"dir": str(ep_file.parent)},
+                                            "library": {"paths": [str(ep_file.parent)], "default_added": True}})
+                c.post("/api/library/scan")
+                lib = c.get("/api/library").json()
+                fid = lib["unmatched"][0]["id"]
+                c.post("/api/progress", json={"file_id": fid, "position": 95, "duration": 100})
+                rp = c.get("/api/storage/watched/preview")
+                self.assertEqual(rp.status_code, 200)
+                self.assertEqual(rp.json(), {"count": 1, "bytes": 1024})
+                rc = c.post("/api/storage/watched/clear")
+                self.assertEqual(rc.status_code, 200)
+                self.assertEqual(rc.json()["removed"], 1)
+                self.assertFalse(ep_file.exists())
+        finally:
+            if old is None:
+                os.environ.pop("AIYORI_HUB_DATA", None)
+            else:
+                os.environ["AIYORI_HUB_DATA"] = old
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Motores de download (aria2c RPC e interface comum)."""
+"""Motores de download (Fase 3: aria2c RPC / qBittorrent Web API). Só a interface nesta fase."""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod

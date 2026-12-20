@@ -13,6 +13,7 @@ from typing import Callable
 from urllib.parse import urljoin, urlsplit
 
 import httpx
+from ..httpclient import async_client
 
 from ..scanner import parse_release
 
@@ -74,7 +75,7 @@ async def resolve_source(url: str, allowed: Callable[[str, bool], bool],
 
     current = url
     try:
-        async with httpx.AsyncClient(transport=transport, timeout=TIMEOUT, follow_redirects=False,
+        async with async_client(transport=transport, timeout=TIMEOUT, follow_redirects=False,
                                      headers=HEADERS) as client:
             for _ in range(MAX_REDIRECTS + 1):
                 if not await asyncio.to_thread(allowed, current, transport is None):

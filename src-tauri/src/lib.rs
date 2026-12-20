@@ -1,0 +1,192 @@
+//! Aiyori Hub Tauri v2 desktop shell entry point.
+
+mod sidecar;
+mod tray;
+mod updater;
+mod win_job;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
+use url::Url;
+
+use crate::sidecar::SidecarManager;
+
+pub struct AppState {
+    pub sidecar: Arc<SidecarManager>,
+    pub quitting: Arc<AtomicBool>,
+}
+
+fn collect_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        dirs.push(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            dirs.push(parent.to_path_buf());
+        }
+    }
+    dirs
+}
+
+fn smoke_exit_secs() -> Option<u64> {
+    std::env::var("AIYORI_SMOKE_EXIT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+}
+
+pub fn run() {
+    let search_dirs = collect_search_dirs();
+    let repo_root = sidecar::find_repo_root(&search_dirs);
+    let data_dir = sidecar::resolve_data_dir(repo_root.as_deref());
+    let config = sidecar::load_app_config(&data_dir);
+    let strings = tray::tray_strings(&config.ui_language);
+
+    let sidecar_mgr = Arc::new(SidecarManager::new(config.port, data_dir.clone()));
+    let quitting = Arc::new(AtomicBool::new(false));
+
+    let state = AppState {
+        sidecar: Arc::clone(&sidecar_mgr),
+        quitting: Arc::clone(&quitting),
+    };
+
+    let setup_sidecar = Arc::clone(&sidecar_mgr);
+    let setup_quitting = Arc::clone(&quitting);
+    let setup_config = config.clone();
+    let setup_repo_root = repo_root.clone();
+
+    let app = tauri::Builder::default()
+        // Single-instance plugin MUST be registered first.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            tray::focus_main_window(app);
+        }))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(state)
+        .setup(move |app| {
+            let quit_flag = Arc::clone(&setup_quitting);
+            let quit_sidecar = Arc::clone(&setup_sidecar);
+            let on_quit: Arc<dyn Fn(&AppHandle) + Send + Sync> = Arc::new(move |handle| {
+                quit_flag.store(true, Ordering::SeqCst);
+                quit_sidecar.shutdown();
+                handle.exit(0);
+            });
+
+            if let Some(main_win) = app.get_webview_window("main") {
+                win_job::apply_dark_titlebar(&main_win);
+
+                if let Ok(label_js) = serde_json::to_string(strings.starting_label) {
+                    let _ = main_win.eval(&format!(
+                        "window.__aiyoriSetStatus && window.__aiyoriSetStatus({label_js});"
+                    ));
+                }
+
+                let close_win = main_win.clone();
+                let close_quitting = Arc::clone(&setup_quitting);
+                main_win.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        if !close_quitting.load(Ordering::SeqCst) {
+                            api.prevent_close();
+                            let _ = close_win.hide();
+                        }
+                    }
+                });
+            }
+
+            tray::setup_tray(app, &strings, Arc::clone(&setup_sidecar), Arc::clone(&on_quit))?;
+
+            let app_handle = app.handle().clone();
+            let exe_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(PathBuf::from));
+            let resource_dir = app.path().resource_dir().ok();
+            let env_override = std::env::var_os("AIYORI_SIDECAR_BIN").map(PathBuf::from);
+            let bg_sidecar = Arc::clone(&setup_sidecar);
+            let bg_quit = Arc::clone(&on_quit);
+            let bg_config = setup_config.clone();
+            let bg_repo = setup_repo_root.clone();
+
+            thread::Builder::new()
+                .name("aiyori-sidecar-startup".to_string())
+                .spawn(move || {
+                    let cmd_result = sidecar::resolve_sidecar_command(
+                        exe_dir.as_deref(),
+                        resource_dir.as_deref(),
+                        bg_repo.as_deref(),
+                        env_override.as_deref(),
+                    );
+
+                    let start_result = match cmd_result {
+                        Ok(cmd) => bg_sidecar.start(&cmd, &bg_config, std::process::id()),
+                        Err(err) => Err(err),
+                    };
+
+                    match start_result {
+                        Ok(ready) => {
+                            eprintln!(
+                                "AIYORI_DESKTOP_READY port={} version={}",
+                                ready.port, ready.version
+                            );
+                            let target_url = sidecar::local_hub_url(ready.port);
+                            if let (Some(win), Ok(parsed)) = (
+                                app_handle.get_webview_window("main"),
+                                Url::parse(&target_url),
+                            ) {
+                                let _ = win.navigate(parsed);
+                                eprintln!("AIYORI_DESKTOP_NAVIGATED url={target_url}");
+                            }
+
+                            if let Some(secs) = smoke_exit_secs() {
+                                thread::sleep(Duration::from_secs(secs));
+                                bg_quit(&app_handle);
+                            }
+                        }
+                        Err(err_msg) => {
+                            eprintln!("AIYORI_DESKTOP_ERROR {err_msg}");
+                            let detail = format!("{err_msg}\n\n{}", strings.error_hint);
+                            if let Some(win) = app_handle.get_webview_window("main") {
+                                if let (Ok(title_js), Ok(detail_js)) = (
+                                    serde_json::to_string(strings.error_title),
+                                    serde_json::to_string(&detail),
+                                ) {
+                                    let _ = win.eval(&format!(
+                                        "window.__aiyoriShowError && window.__aiyoriShowError({title_js}, {detail_js});"
+                                    ));
+                                }
+                            }
+
+                            if smoke_exit_secs().is_some() {
+                                thread::sleep(Duration::from_secs(1));
+                                bg_sidecar.shutdown();
+                                std::process::exit(1);
+                            }
+                        }
+                    }
+                })?;
+
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Aiyori Hub Tauri application");
+
+    app.run(|app_handle, event| {
+        let state = app_handle.state::<AppState>();
+        match event {
+            RunEvent::ExitRequested { api, .. } => {
+                if !state.quitting.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                }
+            }
+            RunEvent::Exit => {
+                state.sidecar.shutdown();
+            }
+            _ => {}
+        }
+    });
+}

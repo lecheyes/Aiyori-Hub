@@ -1,42 +1,16 @@
 @echo off
-setlocal
+setlocal EnableDelayedExpansion
 cd /d "%~dp0"
-if not exist "venv\Scripts\python.exe" call "%~dp01_Instalar.bat" /nopause
+if not exist "venv\Scripts\pythonw.exe" call "%~dp01_Instalar.bat" /nopause
 
-set "NO_PAUSE=0"
-set "FORCE_BROWSER=0"
+set "EXTRA_ARGS="
 for %%A in (%*) do (
-    if /i "%%~A"=="/nopause" set "NO_PAUSE=1"
-    if /i "%%~A"=="/navegador" set "FORCE_BROWSER=1"
-)
-
-rem Uma instancia antiga (AiyoriHub.exe instalado ou "hub.server" velho) segurando a porta faria o .bat reabrir o codigo antigo.
-rem Encerra so esses dois tipos de processo; qualquer outro programa na porta e deixado em paz.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$c = Get-NetTCPConnection -LocalPort 18770 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique; foreach ($p in $c) { $w = Get-CimInstance Win32_Process -Filter \"ProcessId=$p\"; if ($w.Name -eq 'AiyoriHub.exe' -or $w.CommandLine -match 'hub\.server') { Write-Host \"[Aiyori Hub] Encerrando instancia antiga (PID $p)\"; Stop-Process -Id $p -Force; Start-Sleep -Seconds 1 } else { Write-Host \"[Aiyori Hub] Porta 18770 ocupada por outro programa (PID $p)\" } }"
-
-set "APP_BROWSER="
-if "%FORCE_BROWSER%"=="0" (
-    for %%B in (
-        "%ProgramFiles%\BraveSoftware\Brave-Browser\Application\brave.exe"
-        "%ProgramFiles(x86)%\BraveSoftware\Brave-Browser\Application\brave.exe"
-        "%LocalAppData%\BraveSoftware\Brave-Browser\Application\brave.exe"
-        "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"
-        "%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"
-        "%ProgramFiles%\Google\Chrome\Application\chrome.exe"
-        "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"
-        "%LocalAppData%\Google\Chrome\Application\chrome.exe"
-    ) do (
-        if not defined APP_BROWSER if exist %%B set "APP_BROWSER=%%~B"
+    if /i "%%~A"=="/navegador" (
+        set "EXTRA_ARGS=!EXTRA_ARGS! --browser"
+    ) else if /i not "%%~A"=="/nopause" (
+        set "EXTRA_ARGS=!EXTRA_ARGS! %%A"
     )
 )
 
-echo [Aiyori Hub] http://127.0.0.1:18770/  (Ctrl+C para encerrar)
-echo [Aiyori Hub] Modo Celular: ative em Configuracoes ^> Acesso no Celular e reinicie; o Hub passa a escutar no Wi-Fi (porta 18770).
-if defined APP_BROWSER (
-    echo [Aiyori Hub] Janela Desktop App: "%APP_BROWSER%" ^(use /navegador para abrir em aba normal^)
-    "venv\Scripts\python.exe" -m hub.server --browser-app "%APP_BROWSER%"
-) else (
-    "venv\Scripts\python.exe" -m hub.server
-)
-if "%NO_PAUSE%"=="0" pause
+start "" /D "%~dp0" "%~dp0venv\Scripts\pythonw.exe" -m hub.tray!EXTRA_ARGS!
 endlocal

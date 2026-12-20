@@ -49,15 +49,23 @@
     return 0;
   }
 
+  // hot path (timeupdate/progress): só escreve no DOM o que mudou — larguras arredondadas a 0,05% e
+  // texto/ARIA uma vez por segundo visível, em vez de ~10 escritas de estilo/atributo a cada evento
+  const setW = (el, key, v) => { if (el[key] !== v) { el[key] = v; el.style.width = v; } };
+  let lastSec = -1, lastEnd = -1, lastKnob = '';
   function update() {
     if (!video) return;
     const t = video.currentTime || 0; const buf = bufferedEnd(); const end = total();
-    const pct = (s, x) => `${Math.max(0, Math.min(1, (x - s.start) / (s.end - s.start || 1))) * 100}%`;
-    for (const s of segments) { s.fill.style.width = pct(s, t); s.buf.style.width = pct(s, buf); }
-    $('pl-knob').style.left = `${end ? Math.min(100, (t / end) * 100) : 0}%`;
+    const pct = (s, x) => `${Math.round(Math.max(0, Math.min(1, (x - s.start) / (s.end - s.start || 1))) * 2000) / 20}%`;
+    for (const s of segments) { setW(s.fill, '_w', pct(s, t)); setW(s.buf, '_w', pct(s, buf)); }
+    const knob = `${end ? Math.round(Math.min(100, (t / end) * 100) * 20) / 20 : 0}%`;
+    if (knob !== lastKnob) { lastKnob = knob; $('pl-knob').style.left = knob; }
+    const sec = Math.floor(t); const endSec = Math.floor(end || 0);
+    if (sec === lastSec && endSec === lastEnd) return;
+    lastSec = sec; lastEnd = endSec;
     const bar = $('pl-bar');
-    bar.setAttribute('aria-valuemax', String(Math.floor(end || 0)));
-    bar.setAttribute('aria-valuenow', String(Math.floor(t)));
+    bar.setAttribute('aria-valuemax', String(endSec));
+    bar.setAttribute('aria-valuenow', String(sec));
     bar.setAttribute('aria-valuetext', `${fmt(t)} de ${fmt(end)}`);
     $('pl-time').textContent = `${fmt(t)} / ${fmt(end)}`;
   }

@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import media
+from . import media, platform_os
 
 SEG_SECONDS = 4
 READY_SEGMENTS = 2            # o player é liberado com 2 segmentos prontos (~3–5 s)
@@ -34,9 +34,25 @@ def segment_index(name: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def dir_bytes(path: Path) -> int:
+    total = 0
+    try:
+        for p in path.rglob("*"):
+            try:
+                if p.is_file() and not p.is_symlink():
+                    total += p.stat().st_size
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return total
+
+
 class Session:
-    def __init__(self, sid: str, fid: str, src: Path, audio: int | None, duration: float, source: str, root: Path):
+    def __init__(self, sid: str, fid: str, src: Path, audio: int | None, duration: float, source: str, root: Path,
+                 *, audio_ordinal: int | None = None):
         self.sid, self.fid, self.src, self.audio = sid, fid, src, audio
+        self.audio_ordinal = audio_ordinal
         self.duration, self.source = duration, source
         self.dir = root / sid
         self.total = max(1, math.ceil(duration / SEG_SECONDS))
@@ -73,7 +89,8 @@ class HlsSessions:
         """Início do Hub: restos de sessões anteriores (crash) não valem nada."""
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def create(self, fid: str, src: Path, audio: int | None, duration: float, source: str = "") -> Session:
+    def create(self, fid: str, src: Path, audio: int | None, duration: float, source: str = "",
+               *, audio_ordinal: int | None = None) -> Session:
         if duration <= 0:
             raise ValueError("duração desconhecida")
         self.reap()
@@ -84,9 +101,9 @@ class HlsSessions:
             oldest = sorted(self.sessions.values(), key=lambda x: x.used)[:max(0, extra)]
         for s in oldest:
             self.stop(s.sid)
-        s = Session(secrets.token_hex(8), fid, src, audio, duration, source, self.root)
-        s.dir.mkdir(parents=True, exist_ok=True)
+        s = Session(secrets.token_hex(8), fid, src, audio, duration, source, self.root, audio_ordinal=audio_ordinal)
         with self._lock:
+            s.dir.mkdir(parents=True, exist_ok=True)
             self.sessions[s.sid] = s
         self._spawn(s, 0)
         return s
@@ -120,6 +137,38 @@ class HlsSessions:
         shutil.rmtree(s.dir, ignore_errors=True)
         return True
 
+    def size(self) -> int:
+        return dir_bytes(self.root)
+
+    def clear_idle(self, min_idle: float = 0) -> int:
+        """Para sessões ociosas sem transcode rodando e apaga pastas órfãs; devolve os bytes liberados."""
+        now = time.monotonic()
+        with self._lock:
+            idle = [s for s in self.sessions.values()
+                    if now - s.used > min_idle and not (s.proc and s.proc.poll() is None)]
+        freed = 0
+        for s in idle:
+            n = dir_bytes(s.dir)
+            if self.stop(s.sid):
+                freed += n
+        with self._lock:
+            live = set(self.sessions)
+            try:
+                orphans = [p for p in self.root.iterdir() if p.is_dir() and not p.is_symlink() and p.name not in live]
+            except OSError:
+                orphans = []
+            for p in orphans:
+                n = dir_bytes(p)
+                shutil.rmtree(p, ignore_errors=True)
+                if not p.exists():
+                    freed += n
+        return freed
+
+    def busy(self) -> bool:
+        """Há transcode HLS rodando agora (o episódio atual ainda está sendo convertido)."""
+        with self._lock:
+            return any(s.proc and s.proc.poll() is None for s in self.sessions.values())
+
     def stop_file(self, fid: str) -> None:
         for s in self.for_file(fid):
             self.stop(s.sid)
@@ -145,13 +194,16 @@ class HlsSessions:
     # ---- FFmpeg ---------------------------------------------------------------
     def _args(self, s: Session, start: int, codec: str, hw_decode: bool) -> list[str]:
         t0 = start * SEG_SECONDS
-        amap = ["-map", f"0:{s.audio}"] if s.audio is not None else ["-map", "0:a:0?"]
+        amap = media.audio_map_args(s.audio, audio_ordinal=s.audio_ordinal)
         return [media.ffmpeg_exe(), "-hide_banner", "-nostdin", "-v", "error", "-y",
                 *media.hwaccel_args(codec, hw_decode),
                 *(["-ss", f"{t0:.3f}"] if t0 else []), "-i", str(s.src),
                 "-map", "0:v:0", *amap, "-sn", "-dn",
                 "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", *media.encoder_args(codec),
                 "-force_key_frames", f"expr:gte(t,n_forced*{SEG_SECONDS})",
+                # encoder de GPU só corta o segmento se o quadro forçado for IDR (sem isso sai 1 segmento gigante)
+                *{"h264_nvenc": ["-forced-idr", "1"], "h264_qsv": ["-forced_idr", "1"],
+                  "h264_amf": ["-forced_idr", "1"]}.get(codec, []),
                 "-c:a", "aac", "-b:a", "160k", "-ac", "2",
                 *(["-output_ts_offset", f"{t0:.3f}"] if t0 else []),
                 "-f", "hls", "-hls_time", str(SEG_SECONDS), "-hls_list_size", "0",
@@ -176,7 +228,7 @@ class HlsSessions:
             with tempfile.TemporaryFile() as err:
                 try:
                     proc = subprocess.Popen(self._args(s, start, codec, hw), stdout=subprocess.DEVNULL, stderr=err,
-                                            stdin=subprocess.DEVNULL, creationflags=media.NO_WINDOW)
+                                            stdin=subprocess.DEVNULL, **platform_os.subprocess_kwargs())
                 except OSError as e:
                     s.error, s.failed = str(e)[:200], True
                     return
@@ -186,7 +238,10 @@ class HlsSessions:
                         s.proc = proc
                 if stale:
                     proc.kill()
-                    proc.wait()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        pass
                     return
                 code = proc.wait()
                 if code == 0 or s.gen != gen or self._closed:
@@ -221,8 +276,10 @@ class HlsSessions:
         path = s.seg(n)
         if path.exists():
             return path
-        running = s.proc is not None and s.proc.poll() is None
-        if not running or n < s.start_seg or n > s.frontier() + LOOKAHEAD:
+        with self._lock:
+            running = s.proc is not None and s.proc.poll() is None
+            start_seg = s.start_seg
+        if not running or n < start_seg or n > s.frontier() + LOOKAHEAD:
             self._spawn(s, n)
         deadline = time.monotonic() + WAIT_SECONDS
         while time.monotonic() < deadline:
