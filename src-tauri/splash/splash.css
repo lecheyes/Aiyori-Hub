@@ -42,8 +42,13 @@ body {
 }
 
 .emblem {
-  color: var(--accent);
+  width: 76px;
+  height: 76px;
+  object-fit: contain;
+  display: block;
+  filter: drop-shadow(0 6px 20px rgba(4, 116, 196, 0.35));
   animation: pulse 2.2s ease-in-out infinite;
+  -webkit-user-drag: none;
 }
 
 .brand {

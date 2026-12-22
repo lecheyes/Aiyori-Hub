@@ -274,7 +274,7 @@ test('módulos em web/modules/, precache SW r4 e botão de diagnóstico i18n', (
   const html = fs.readFileSync(path.join(WEB_DIR, 'index.html'), 'utf8');
   const settingsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'settings-view.js'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r22'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r25'/);
   assert.match(swSrc, /const\s+OFF\s*=\s*'aiyori-offline-v1'/);
 
   const moduleFiles = listJsFiles(path.join(WEB_DIR, 'modules')).map((f) => `/modules/${f}`);
@@ -452,6 +452,8 @@ test('remote-view.js: rota #/remote, protocolo WS dinâmico, anti-elástico, Wak
     'rem.ext_err_no_track', 'rem.ext_err_generic',
     'rem.ext_srs_label', 'rem.ext_srs_synced', 'rem.ext_srs_syncing', 'rem.ext_srs_idle',
     'rem.ext_srs_error', 'rem.ext_sync_srs', 'rem.ext_syncing_notice', 'rem.notice_provider_fallback',
+    'rem.skip_intro_fallback', 'rem.cat_audio', 'rem.ext_audio', 'rem.ext_audio_none',
+    'rem.ext_target_lang', 'rem.ext_switching_audio',
   ];
   for (const code of LANGS) {
     const src = fs.readFileSync(path.join(LANG_DIR, `${code}.js`), 'utf8');
@@ -714,4 +716,100 @@ test('aria2c 1-clique, alinhamento Remote Control e espaçamento CSS sem cores l
 
   const settingsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'settings-view.js'), 'utf8');
   assert.ok(settingsSrc.includes("T('bk.exporting')") && settingsSrc.includes("T('bk.exported')"), 'exportação de backup deve exibir estado e toast');
+});
+
+test('Cinema ↔ Animes: cancelamento por AbortSignal, limpeza de ciclo de vida e overlays seguros', () => {
+  const appSrc = fs.readFileSync(path.join(WEB_DIR, 'app.js'), 'utf8');
+  const cinemaSrc = fs.readFileSync(path.join(WEB_DIR, 'cinema.js'), 'utf8');
+  const moviesSrc = fs.readFileSync(path.join(WEB_DIR, 'movies.js'), 'utf8');
+  const catSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'catalog-views.js'), 'utf8');
+  const swSrc = fs.readFileSync(path.join(WEB_DIR, 'sw.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(WEB_DIR, 'styles.css'), 'utf8');
+
+  assert.match(appSrc, /if\s*\(opts\.signal\)\s*init\.signal\s*=\s*opts\.signal;/);
+  assert.match(appSrc, /ab\.name\s*=\s*'AbortError'/);
+  assert.match(appSrc, /if\s*\(\(e\s*&&\s*e\.name\s*===\s*'AbortError'\)\s*\|\|\s*seq\s*!==\s*routeSeq\)\s*return;/);
+  assert.match(appSrc, /view\.className\s*=\s*'';/);
+  assert.match(appSrc, /closeSearchAc\(\);/);
+  assert.match(appSrc, /viewScope\.onAbort\(\(\)\s*=>\s*\{[\s\S]*?removeEventListener\('mousemove',\s*onMove\)[\s\S]*?removeEventListener\('mouseup',\s*onUp\)[\s\S]*?removeEventListener\('blur',\s*onUp\)/);
+
+  assert.match(cinemaSrc, /H\(\)\.viewScope\.interval\(/);
+  assert.match(cinemaSrc, /H\(\)\.viewScope\.onAbort\(stop\)/);
+  assert.match(cinemaSrc, /\/api\/cinema\/home\?type=.*\{ signal \}/);
+  assert.match(cinemaSrc, /\/api\/cinema\/search\?q=.*\{ signal \}/);
+  assert.match(cinemaSrc, /\/api\/cinema\/meta\/.*\{ signal \}/);
+  assert.match(cinemaSrc, /\/api\/cinema\/streams\/.*\{ signal \}/);
+  assert.match(cinemaSrc, /\/api\/cinema\/discover\?.*\{ signal \}/);
+  assert.match(cinemaSrc, /\/api\/cinema\/addons'.*\{ signal \}/);
+  assert.match(cinemaSrc, /r\.duration\s*>\s*0\s*\?/);
+
+  assert.match(moviesSrc, /Number\(item\.vote_average\s*\|\|\s*item\.rating\s*\|\|\s*0\)/);
+  assert.match(moviesSrc, /viewDetail:\s*viewCinemaDetail/);
+  assert.match(catSrc, /api\('\/api\/library',\s*\{\s*signal\s*\}\)/);
+  assert.match(swSrc, /const\s+isCinemaApi\s*=\s*path\.startsWith\('\/api\/cinema\/'\)/);
+  assert.match(swSrc, /timeoutFetch\(req,\s*15000\)/);
+
+  assert.match(cssSrc, /\.hero-fade\s*\{[^}]*pointer-events:\s*none;/);
+  assert.match(cssSrc, /\.media-hero-fade\s*\{[^}]*pointer-events:\s*none;/);
+});
+
+test('Autocomplete de busca: spellcheck=false, AbortController, teclado, tokens CSS e 4 locales', () => {
+  const html = fs.readFileSync(path.join(WEB_DIR, 'index.html'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(WEB_DIR, 'app.js'), 'utf8');
+  const cinemaSrc = fs.readFileSync(path.join(WEB_DIR, 'cinema.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(WEB_DIR, 'styles.css'), 'utf8');
+
+  assert.match(html, /id="search-input"[^>]*autocomplete="off"/);
+  assert.match(html, /id="search-input"[^>]*spellcheck="false"/);
+  assert.match(html, /id="search-input"[^>]*role="combobox"/);
+  assert.match(html, /id="search-input"[^>]*aria-controls="search-ac"/);
+  assert.match(html, /id="search-ac"[^>]*role="listbox"/);
+  assert.equal(/class:\s*'cinema-search'/.test(cinemaSrc), false, 'cinema.js não deve duplicar barra de busca no toolbar');
+  assert.match(cinemaSrc, /document\.getElementById\('search-input'\)/);
+  assert.match(cinemaSrc, /class:\s*'cinema-select-wrap'/);
+  assert.match(cssSrc, /\.set-tabs-wrap\s*\{[^}]*padding-bottom:\s*84px;/);
+  const selStart = cssSrc.indexOf('.cinema-select-wrap {');
+  const selEnd = cssSrc.indexOf('html[data-app-mode="cinema"] .cinema-pills {', selStart);
+  assert.ok(selStart > 0 && selEnd > selStart, 'bloco CSS .cinema-select-wrap deve existir');
+  const selCss = cssSrc.slice(selStart, selEnd);
+  assert.equal(/#[0-9a-fA-F]{3,8}\b|rgba?\((?!var\()|hsla?\(/.test(selCss), false, 'bloco .cinema-select-wrap não deve conter cores literais');
+
+  assert.match(appSrc, /acSelectedAt\s*=\s*performance\.now\(\)/);
+  assert.match(appSrc, /performance\.now\(\)\s*-\s*acSelectedAt\s*<\s*400/);
+  assert.match(appSrc, /searchIn\.addEventListener\('focus',[\s\S]*?if\s*\(!searchAc\s*\|\|\s*!searchAc\.hidden\)\s*return;/);
+  assert.match(appSrc, /function\s+scheduleSearchAc\(/);
+  assert.match(appSrc, /function\s+fetchSearchSuggestions\(/);
+  assert.match(appSrc, /new\s+AbortController\(\)/);
+  assert.match(appSrc, /,\s*280\);/);
+  assert.match(appSrc, /currentSearchMode\(\)\s*!==\s*mode/);
+  for (const key of ['ArrowDown', 'ArrowUp', 'Enter', 'Escape']) {
+    assert.ok(appSrc.includes(`'${key}'`), `autocomplete deve tratar tecla ${key}`);
+  }
+  assert.equal(/\.innerHTML\b/.test(appSrc), false, 'app.js não deve usar innerHTML');
+
+  const acStart = cssSrc.indexOf('.search-ac {');
+  const acEnd = cssSrc.indexOf('main { margin-left:', acStart);
+  assert.ok(acStart > 0 && acEnd > acStart, 'bloco CSS .search-ac deve existir');
+  const acCss = cssSrc.slice(acStart, acEnd);
+  assert.equal(/#[0-9a-fA-F]{3,8}\b|rgba?\((?!var\()|hsla?\(/.test(acCss), false, 'bloco .search-ac não deve conter cores literais');
+
+  const searchKeys = ['search.suggestions_aria', 'search.loading', 'search.no_suggestions'];
+  for (const code of LANGS) {
+    const langSrc = fs.readFileSync(path.join(LANG_DIR, `${code}.js`), 'utf8');
+    for (const k of searchKeys) {
+      assert.ok(langSrc.includes(`"${k}":`), `chave ${k} faltando em web/lang/${code}.js`);
+    }
+  }
+});
+
+test('Tauri splash: usa logo oficial offline (logo.png) em vez do triângulo SVG genérico', () => {
+  const splashDir = path.join(WEB_DIR, '..', 'src-tauri', 'splash');
+  const splashHtml = fs.readFileSync(path.join(splashDir, 'index.html'), 'utf8');
+  const splashLogo = path.join(splashDir, 'logo.png');
+  const webLogo = path.join(WEB_DIR, 'logo.png');
+
+  assert.match(splashHtml, /<img\s+class="emblem"\s+src="logo\.png"/);
+  assert.equal(splashHtml.includes('M32 16 L48 44 L16 44 Z'), false, 'splash não deve conter triângulo SVG genérico');
+  assert.equal(fs.existsSync(splashLogo), true, 'src-tauri/splash/logo.png deve existir');
+  assert.equal(fs.readFileSync(splashLogo).equals(fs.readFileSync(webLogo)), true, 'splash/logo.png deve ser idêntico a web/logo.png');
 });

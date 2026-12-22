@@ -12,15 +12,24 @@ Local-first desktop hub for watching anime, movies, and series with dual subtitl
 
 ## Screenshots
 
-| Desktop Hub | Mobile Remote — Control | Mobile Remote — Catalog |
-| :---: | :---: | :---: |
-| ![Aiyori Hub desktop interface](docs/screenshots/desktop-hub.png) | ![Mobile remote control tab](docs/screenshots/remote-control.png) | ![Mobile remote catalog tab](docs/screenshots/remote-catalog.png) |
+| Animes — Home | Animes — Discover |
+| :---: | :---: |
+| ![Aiyori Hub Anime home screen](docs/screenshots/animes-home.png) | ![Aiyori Hub Anime discover view](docs/screenshots/animes-discover.png) |
+
+| Animes — Calendar | Cinema — Movies & Series |
+| :---: | :---: |
+| ![Aiyori Hub weekly release calendar](docs/screenshots/animes-calendar.png) | ![Aiyori Hub Cinema mode home screen](docs/screenshots/cinema-movies.png) |
+
+| Cinema — Addons | Mobile Remote (`390×844`) |
+| :---: | :---: |
+| ![Aiyori Hub Cinema addons manager](docs/screenshots/cinema-addons.png) | ![Aiyori Hub mobile remote control](docs/screenshots/mobile-remote.png) |
 
 ## Key Features
 
 - **Desktop App (Tauri v2 + Python sidecar):** Windows NSIS installer with native system tray, managed sidecar lifecycle (`--onedir` via Job Object), in-app one-click signed auto-updater with safe sidecar shutdown (`latest.json` + `SHA256SUMS.txt`), and a one-click `aria2c` installer.
 - **LAN Mobile Remote (`#/remote`):** Opt-in local-network PWA paired via QR code or 6-digit PIN (`/pair`). Streams live video from the browser companion over WebRTC up to `1080p` (`1080p | 720p | 480p`), syncs dual subtitles in real time, and sends playback/episode commands over `/ws/remote`.
-- **Crunchyroll Catalog on Mobile:** Browse *Continue Watching*, *My List*, **Explore** (*Popular*, *New*, *Simulcast*, genre selector, and *Load more*), *Search*, and *Seasons → Episodes* drill-down from your phone. Episode navigation validates `/watch/` paths on a strict allowlist without sending tokens or cookies over WebSocket.
+- **Crunchyroll Catalog & Playback Controls on Mobile:** Browse *Continue Watching*, *My List*, **Explore** (*Popular*, *New*, *Simulcast*, genre selector, and *Load more*), *Search*, and *Seasons → Episodes* drill-down from your phone. Switch audio versions, source subtitle tracks, and AI target languages directly from `#/remote`, plus **Skip Intro** with automatic `+1:30` Bitmovin fallback.
+- **Unified Search Autocomplete:** Instant, race-safe search suggestions in both Anime (AniList) and Cinema (TMDB / addons) modes with full keyboard navigation (`ArrowUp`/`ArrowDown`/`Enter`/`Escape`) and strict mode isolation.
 - **Immersion Study Mode & Pause-Only Spoiler:** Interactive dual subtitles (study language primary, support translation secondary), word lookup in context, shadowing controls, and a Spoiler mode that reveals translations strictly on pause with zero layout shift.
 - **Bidirectional SRS Sync (`POST /api/srs/sync`):** Keeps vocabulary and sentence notes synchronized between the browser extension and local SQLite with `(word, lang)` deduplication, deterministic `updatedAt` resolution, and tombstone deletions (`deletedAt`). Export decks as Anki TSV or Markdown.
 - **Local Player & Cinema Mode:** Recursive library scanner, AniList/TMDB metadata matching, weekly/monthly airing calendar, GPU-to-CPU remux/transcode with progressive HLS, external player support (`mpv`, `VLC`, `MPC-HC`), and an isolated Cinema Mode for movies and series.
@@ -52,7 +61,7 @@ The Hub binds to `127.0.0.1:18770` by default. LAN access is disabled until expl
 ### Windows Installer (recommended)
 1. Download the latest NSIS installer from [GitHub Releases](https://github.com/lecheyes/Aiyori-Hub/releases/latest) (verify checksums with `SHA256SUMS.txt`).
 2. Run the installer and launch **Aiyori Hub** from the Start Menu or system tray.
-3. For browser playback, WebRTC remote streaming, Crunchyroll catalog browsing, and SRS sync, install the companion extension: [lecheyes/aiyori-extension](https://github.com/lecheyes/aiyori-extension) (`v2.1.0`).
+3. For browser playback, WebRTC remote streaming, Crunchyroll catalog browsing, and SRS sync, install the companion extension: [lecheyes/aiyori-extension](https://github.com/lecheyes/aiyori-extension) (`v2.2.0`).
 
 ### Run from Source (Windows)
 Prerequisites: Python `3.12`, Node.js `20+`, and (for Tauri builds) Rust stable with Tauri v2 prerequisites.

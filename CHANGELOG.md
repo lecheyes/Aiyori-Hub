@@ -4,6 +4,19 @@ All notable changes to **Aiyori Hub** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-22
+
+### Added
+- **Official offline splash logo:** Replaced the generic SVG triangle in the Tauri v2 startup splash with the official Aiyori Hub `logo.png` bundled locally (`img-src 'self' data:`).
+- **Unified search autocomplete:** Added debounced, race-safe autocomplete (`AbortController`, `spellcheck="false"`, full keyboard navigation `ArrowUp`/`ArrowDown`/`Enter`/`Escape`, and strict Anime vs. Cinema endpoint isolation) in the top search bar across all 4 UI locales (`en`, `pt-BR`, `es`, `ja`).
+- **Crunchyroll language switching & Skip Intro `+1:30`:** Exposed audio version selection (`episode_versions` / `switch_audio_version`), source subtitle track switching (`select_track`), and AI target language switching (`set_target_lang`) from `#/remote`, alongside Skip Intro with safe Bitmovin `MAIN`-world `+1:30` fallback and end-of-episode clamping.
+- **Refreshed English screenshot gallery:** Replaced legacy screenshots with 6 clean views covering Anime (Home, Discover, Calendar), Cinema (Movies & Series, Addons), and connected Mobile Remote (`390×844`).
+
+### Fixed
+- **Cinema ↔ Animes mode switching stability:** Added `AbortSignal` cancellation on in-flight catalog/Cinema requests, cleaned up view classes and drag-scroll listeners via `viewScope`, cleared Cinema backdrops cleanly on return, and prevented stale responses from overwriting the active view.
+- **Long-session subtitle & control resilience:** Hardened `#/remote` subtitle rendering against transient empty updates and rapid reconnects (`seq=1` reset, `visibilitychange`, out-of-buffer Bitmovin seeks).
+- **Cinema & Settings UI polish:** Removed the duplicate search bar inside Cinema's filter toolbar (keeping the top search bar synced with `?q=`), centered the genre `<select>` chevron vertically with `ui-polish` tokens, and added bottom padding to `.set-tabs-wrap` so the sticky Save bar never overlaps scrolling content. Updated Service Worker to `1.0.0-r25`.
+
 ## [2.1.0] - 2026-12-22
 
 ### Added

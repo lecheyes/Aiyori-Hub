@@ -155,7 +155,8 @@
     </a>
     <form class="search" id="search-form" role="search">
       <span class="ico">⌕</span>
-      <input id="search-input" type="search" placeholder="Buscar obra no AniList…" data-i18n-placeholder="top.search" autocomplete="off" enterkeyhint="search">
+      <input id="search-input" type="search" placeholder="Buscar obra no AniList…" data-i18n-placeholder="top.search" autocomplete="off" spellcheck="false" enterkeyhint="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-ac">
+      <div class="search-ac" id="search-ac" role="listbox" aria-label="Sugestões de busca" data-i18n-aria="search.suggestions_aria" hidden></div>
     </form>
     <div class="status" id="aiyori-status" title="Motor de tradução" data-i18n-title="top.engine">
       <span class="dot"></span><span class="label">Motor…</span>

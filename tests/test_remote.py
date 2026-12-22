@@ -199,7 +199,8 @@ def test_broker_state_cache_broadcast_command_notice_and_disconnect(remote_env) 
                     # Comando válido com seq chega ao produtor
                     ctl1.send_json({"type": "command", "seq": 4, "action": "seek", "value": 120.0})
                     cmd = prod.receive_json()
-                    assert cmd == {"type": "command", "seq": 4, "action": "seek", "value": 120.0}
+                    assert cmd["controllerId"]
+                    assert {k: v for k, v in cmd.items() if k != "controllerId"} == {"type": "command", "seq": 4, "action": "seek", "value": 120.0}
 
                     # Ação inválida é ignorada
                     ctl1.send_json({"type": "command", "seq": 5, "action": "rm_rf", "value": None})
@@ -766,7 +767,9 @@ def test_next_episode_has_next_and_subtitle_progress_contract(remote_env) -> Non
 
                 # command next_episode encaminhado ao produtor
                 ctl1.send_json({"type": "command", "seq": 9, "action": "next_episode", "value": None})
-                assert prod.receive_json() == {
+                cmd_ne = prod.receive_json()
+                assert cmd_ne["controllerId"]
+                assert {k: v for k, v in cmd_ne.items() if k != "controllerId"} == {
                     "type": "command",
                     "seq": 9,
                     "action": "next_episode",
@@ -938,13 +941,16 @@ def test_cr_rpc_isolation_spoofing_limits_and_open_episode(remote_env) -> None:
                         "action": "open_episode",
                         "value": {"url": "https://www.crunchyroll.com/pt-br/watch/GE00384156JAJP"},
                     })
-                    assert prod.receive_json() == {
+                    op1 = prod.receive_json()
+                    op2 = prod.receive_json()
+                    assert op1["controllerId"] and op2["controllerId"]
+                    assert {k: v for k, v in op1.items() if k != "controllerId"} == {
                         "type": "command",
                         "seq": 11,
                         "action": "open_episode",
                         "value": {"url": "https://www.crunchyroll.com/watch/GE00384155JAJP/an-unwanted-repayment"},
                     }
-                    assert prod.receive_json() == {
+                    assert {k: v for k, v in op2.items() if k != "controllerId"} == {
                         "type": "command",
                         "seq": 12,
                         "action": "open_episode",
@@ -1119,6 +1125,7 @@ def test_ext_state_replay_sanitization_and_ext_commands(remote_env) -> None:
                 assert got == {
                     "type": "ext_state",
                     "provider": "gemini",
+                    "targetLang": "pt-BR",
                     "providers": [
                         {
                             "id": "gemini",
@@ -1160,12 +1167,19 @@ def test_ext_state_replay_sanitization_and_ext_commands(remote_env) -> None:
                 ctl1.send_json({"type": "command", "seq": 5, "action": "retranslate", "value": None})
                 ctl1.send_json({"type": "command", "seq": 6, "action": "clear_sub_cache", "value": None})
 
-                assert prod.receive_json() == {"type": "command", "seq": 3, "action": "set_provider", "value": {"provider": "groq"}}
-                assert prod.receive_json() == {"type": "command", "seq": 4, "action": "select_track", "value": {"trackId": "en-US:captions"}}
-                assert prod.receive_json() == {"type": "command", "seq": 5, "action": "retranslate", "value": None}
-                assert prod.receive_json() == {"type": "command", "seq": 6, "action": "clear_sub_cache", "value": None}
+                for exp in (
+                    {"type": "command", "seq": 3, "action": "set_provider", "value": {"provider": "groq"}},
+                    {"type": "command", "seq": 4, "action": "select_track", "value": {"trackId": "en-US:captions"}},
+                    {"type": "command", "seq": 5, "action": "retranslate", "value": None},
+                    {"type": "command", "seq": 6, "action": "clear_sub_cache", "value": None},
+                ):
+                    got_cmd = prod.receive_json()
+                    assert got_cmd["controllerId"]
+                    assert {k: v for k, v in got_cmd.items() if k != "controllerId"} == exp
                 ctl1.send_json({"type": "command", "seq": 7, "action": "sync_srs", "value": None})
-                assert prod.receive_json() == {"type": "command", "seq": 7, "action": "sync_srs", "value": None}
+                got_srs = prod.receive_json()
+                assert got_srs["controllerId"]
+                assert {k: v for k, v in got_srs.items() if k != "controllerId"} == {"type": "command", "seq": 7, "action": "sync_srs", "value": None}
 
 
 def test_srs_sync_endpoint_bidirectional_conflict_tombstone_and_cors(remote_env) -> None:
@@ -1245,4 +1259,95 @@ def test_srs_sync_endpoint_bidirectional_conflict_tombstone_and_cors(remote_env)
         assert all(it["termo"] != "kaze" for it in client.get("/api/vocab").json()["items"])
         kaze_item = next(it for it in r_sync2.json()["items"] if it["word"] == "kaze")
         assert kaze_item["deletedAt"] > 0
+
+
+def test_remote_controller_id_and_language_allowlists(remote_env) -> None:
+    """Comandos encaminham controllerId, validam switch_audio_version/set_target_lang e episode_versions."""
+    app, _ = remote_env
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/remote?role=producer") as prod:
+            with client.websocket_connect("/ws/remote?role=controller") as ctl:
+                welcome = ctl.receive_json()
+                assert welcome["type"] == "welcome"
+                cid = welcome["controllerId"]
+                assert cid
+
+                # 1. pause encaminha controllerId
+                ctl.send_json({"type": "command", "seq": 1, "action": "pause", "value": None})
+                got = prod.receive_json()
+                assert got["action"] == "pause"
+                assert got["controllerId"] == cid
+
+                # 2. switch_audio_version aceita URL CR válida e rejeita URL externa
+                ctl.send_json({
+                    "type": "command",
+                    "seq": 2,
+                    "action": "switch_audio_version",
+                    "value": {"url": "https://evil.example/watch/GE111PTBR", "guid": "GE111PTBR"},
+                })
+                ctl.send_json({
+                    "type": "command",
+                    "seq": 3,
+                    "action": "switch_audio_version",
+                    "value": {
+                        "url": "https://www.crunchyroll.com/watch/GE111PTBR/my-ep",
+                        "guid": "GE111PTBR",
+                        "audioLocale": "pt-BR",
+                    },
+                })
+                sw = prod.receive_json()
+                assert sw["action"] == "switch_audio_version"
+                assert sw["value"]["guid"] == "GE111PTBR"
+                assert sw["controllerId"] == cid
+
+                # 3. set_target_lang aceita allowlist e descarta idioma inválido
+                ctl.send_json({"type": "command", "seq": 4, "action": "set_target_lang", "value": {"targetLang": "xx-ZZ"}})
+                ctl.send_json({"type": "command", "seq": 5, "action": "set_target_lang", "value": {"targetLang": "ja"}})
+                tl = prod.receive_json()
+                assert tl["action"] == "set_target_lang"
+                assert tl["value"] == {"targetLang": "ja"}
+
+                # 4. cr_request episode_versions sanitiza params
+                ctl.send_json({"type": "cr_request", "reqId": "r1", "op": "episode_versions", "params": {"episodeId": "bad!"}})
+                ctl.send_json({"type": "cr_request", "reqId": "r2", "op": "episode_versions", "params": {"episodeId": "GE111JAJP", "locale": "pt-BR"}})
+                cr = prod.receive_json()
+                assert cr["type"] == "cr_request"
+                assert cr["op"] == "episode_versions"
+                assert cr["reqId"] == "r2"
+                assert cr["params"] == {"episodeId": "GE111JAJP", "locale": "pt-BR"}
+
+                # 5. ext_state propaga targetLang em allowlist
+                prod.send_json({"type": "ext_state", "provider": "offline", "targetLang": "en", "providers": [], "tracks": []})
+                ext_st = ctl.receive_json()
+                assert ext_st["type"] == "ext_state"
+                assert ext_st["targetLang"] == "en"
+
+                # 6. cues_sync full vazio sem forceClear no mesmo episódio NÃO limpa snapshot
+                prod.send_json({
+                    "type": "cues_sync",
+                    "episodeId": "GE111JAJP",
+                    "mode": "full",
+                    "version": 1,
+                    "cues": [{"id": 1, "start": 1.0, "end": 3.0, "orig": "hi", "tr": "oi"}],
+                })
+                c1 = ctl.receive_json()
+                assert c1["type"] == "cues_sync" and len(c1["cues"]) == 1
+                prod.send_json({
+                    "type": "cues_sync",
+                    "episodeId": "GE111JAJP",
+                    "mode": "full",
+                    "version": 2,
+                    "cues": [],
+                })
+                prod.send_json({
+                    "type": "cues_sync",
+                    "episodeId": "GE111JAJP",
+                    "mode": "full",
+                    "version": 3,
+                    "cues": [],
+                    "forceClear": True,
+                })
+                c2 = ctl.receive_json()
+                assert c2["version"] == 3 and c2["cues"] == [] and c2.get("forceClear") is True
+
 

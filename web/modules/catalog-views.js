@@ -120,13 +120,15 @@
   }
 
   async function viewLibrary(view) {
+    const { signal } = viewScope;
     const [lib, cont, disc, provResp, st] = await Promise.all([
-      api('/api/library'),
-      api('/api/continue'),
-      api('/api/discover').catch((e) => ({ trending: [], offline: true, error: e.message })),
-      api('/api/providers').catch(() => ({ providers: [] })),
-      api('/api/status').catch(() => null),
+      api('/api/library', { signal }),
+      api('/api/continue', { signal }),
+      api('/api/discover', { signal }).catch((e) => (e && e.name === 'AbortError' ? null : { trending: [], offline: true, error: e.message })),
+      api('/api/providers', { signal }).catch(() => ({ providers: [] })),
+      api('/api/status', { signal }).catch(() => null),
     ]);
+    if (!view.isConnected || signal.aborted || !disc) return;
 
     syncLocalMediaMap(lib.entries);
     const out = [];
@@ -192,6 +194,7 @@
         h('button', { class: 'btn ghost', onclick: () => openPlayer(f.id), text: '▶', title: T('epinfo.play_file'), 'aria-label': T('epinfo.play_file') }),
         h('button', { class: 'btn', onclick: () => openMatch([f]), text: T('a.link') })))));
     }
+    if (!view.isConnected || signal.aborted) return;
     view.replaceChildren(...out);
   }
 
