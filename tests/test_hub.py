@@ -4229,7 +4229,7 @@ class TestV100Maintenance(unittest.TestCase):
         z = zipfile.ZipFile(io.BytesIO(r.content))
         self.assertEqual(set(z.namelist()), {"hub.db", "config.json", "metadata.json"})
         meta = json.loads(z.read("metadata.json"))
-        self.assertEqual((meta["app"], meta["version"], meta["includes_keys"]), ("aiyori-hub", "2.1.0", False))
+        self.assertEqual((meta["app"], meta["version"], meta["includes_keys"]), ("aiyori-hub", "2.2.0", False))
         for secret in ("SECRET-TOK", "SECRET-KEY", "SECRET-SUB"):
             self.assertNotIn(secret, z.read("config.json").decode())
         full = zipfile.ZipFile(io.BytesIO(c.get("/api/backup/export", params={"include_keys": 1}).content))
@@ -4349,15 +4349,15 @@ class TestV100Maintenance(unittest.TestCase):
             with mock.patch.object(cfgmod, "GITHUB_REPO", repo):
                 return c, c.get("/api/update/check").json()
 
-        c, r = check(handler_for("v2.2.0"))
-        self.assertEqual((r["available"], r["latest"], r["current"]), (True, "2.2.0", "2.1.0"))
+        c, r = check(handler_for("v2.3.0"))
+        self.assertEqual((r["available"], r["latest"], r["current"]), (True, "2.3.0", "2.2.0"))
         self.assertTrue(r["url"].startswith("https://github.com/"))
         n = len(seen)
         with mock.patch.object(cfgmod, "GITHUB_REPO", "owner/repo"):
             c.get("/api/update/check")
         self.assertEqual(len(seen), n, "cache de 6 h: segunda chamada não vai à rede")
         self.assertTrue(seen[0].startswith("https://api.github.com/repos/owner/repo/releases/latest"))
-        self.assertFalse(check(handler_for("v2.1.0"))[1]["available"])
+        self.assertFalse(check(handler_for("v2.2.0"))[1]["available"])
         self.assertFalse(check(handler_for("v1.9.0"))[1]["available"])
         self.assertFalse(check(handler_for("v9.0.0", url="https://evil.example/x"))[1]["available"])
         self.assertFalse(check(handler_for("v9.0.0", status=500))[1]["available"])

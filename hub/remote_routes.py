@@ -32,9 +32,13 @@ ALLOWED_ACTIONS = frozenset({
     "set_provider",
     "select_track",
     "sync_srs",
+    "switch_audio_version",
+    "set_target_lang",
 })
 
 ALLOWED_EXT_PROVIDERS = frozenset({"gemini", "groq", "openrouter", "xai", "offline"})
+ALLOWED_TARGET_LANGS = frozenset({"pt-BR", "en", "es", "ja", "fr", "de", "it", "ko", "zh-CN", "ru"})
+_CR_GUID_RE = re.compile(r"^[A-Za-z0-9]{4,32}$")
 MAX_EXT_PROVIDERS = 16
 MAX_EXT_TRACKS = 32
 MAX_EXT_TRACK_ID_LEN = 128
@@ -52,6 +56,7 @@ ALLOWED_CR_OPS = frozenset({
     "season_episodes",
     "browse",
     "categories",
+    "episode_versions",
 })
 ALLOWED_CR_BROWSE_SORTS = frozenset({"popular", "new", "simulcast"})
 MAX_CR_BROWSE_START = 2000
@@ -185,6 +190,30 @@ def _normalize_command(msg: dict[str, Any]) -> dict[str, Any] | None:
         if not (1 <= len(tid) <= MAX_EXT_TRACK_ID_LEN):
             return None
         value = {"trackId": tid}
+    elif action == "switch_audio_version":
+        if not isinstance(value, dict):
+            return None
+        raw_url = value.get("url")
+        if not _is_valid_cr_watch_url(raw_url):
+            return None
+        clean_val: dict[str, Any] = {"url": raw_url.strip()}
+        raw_guid = value.get("guid")
+        if isinstance(raw_guid, str) and raw_guid.strip():
+            g = raw_guid.strip()
+            if not _CR_GUID_RE.match(g):
+                return None
+            clean_val["guid"] = g
+        raw_loc = value.get("audioLocale")
+        if isinstance(raw_loc, str) and raw_loc.strip():
+            clean_val["audioLocale"] = raw_loc.strip()[:MAX_LANG_LEN]
+        value = clean_val
+    elif action == "set_target_lang":
+        if not isinstance(value, dict):
+            return None
+        lang = value.get("targetLang")
+        if not isinstance(lang, str) or lang not in ALLOWED_TARGET_LANGS:
+            return None
+        value = {"targetLang": lang}
     elif action in ("retranslate", "clear_sub_cache", "sync_srs"):
         value = None
     return {
@@ -228,13 +257,16 @@ def _normalize_cues_sync(msg: dict[str, Any]) -> dict[str, Any] | None:
         if cue is not None:
             dedup[cue["id"]] = cue
     cues_sorted = sorted(dedup.values(), key=lambda c: (c["start"], c["id"]))[:MAX_CUES]
-    return {
+    out: dict[str, Any] = {
         "type": "cues_sync",
         "episodeId": episode_id,
         "mode": mode,
         "version": _safe_int(msg.get("version"), 0),
         "cues": cues_sorted,
     }
+    if msg.get("forceClear"):
+        out["forceClear"] = True
+    return out
 
 
 def _normalize_subtitle_state(msg: dict[str, Any]) -> dict[str, Any]:
@@ -340,6 +372,15 @@ def _sanitize_cr_params(op: str, params: dict[str, Any]) -> dict[str, Any] | Non
     """Reconstrói params dos ops de catálogo navegável a partir de chaves permitidas."""
     if op == "categories":
         return {}
+    if op == "episode_versions":
+        ep_id = params.get("episodeId")
+        if not isinstance(ep_id, str) or not _CR_GUID_RE.match(ep_id.strip()):
+            return None
+        clean_ep: dict[str, Any] = {"episodeId": ep_id.strip()}
+        raw_loc = params.get("locale")
+        if isinstance(raw_loc, str) and raw_loc.strip():
+            clean_ep["locale"] = raw_loc.strip()[:MAX_LANG_LEN]
+        return clean_ep
     if op != "browse":
         return params
     allowed_keys = {"sort", "category", "start", "n"}
@@ -496,10 +537,14 @@ def _normalize_ext_state(msg: dict[str, Any]) -> dict[str, Any]:
             "status": st if isinstance(st, str) and st in ("idle", "syncing", "ok", "error") else "idle",
         }
 
+    raw_target_lang = msg.get("targetLang")
+    target_lang = raw_target_lang if isinstance(raw_target_lang, str) and raw_target_lang in ALLOWED_TARGET_LANGS else "pt-BR"
+
     return {
         "type": "ext_state",
         "provider": provider,
         "providers": providers,
+        "targetLang": target_lang,
         "tracks": tracks,
         "cacheHit": bool(msg.get("cacheHit")),
         "keepalive": bool(msg.get("keepalive")),
@@ -796,6 +841,14 @@ class RemoteBroker:
             if self._producer is not ws or self._closed:
                 return
             if mode == "full":
+                force_clear = bool(normalized.get("forceClear"))
+                if (
+                    not incoming
+                    and not force_clear
+                    and self._cues_episode_id == ep_id
+                    and self._cues_sorted
+                ):
+                    return
                 if self._cues_episode_id and self._cues_episode_id != ep_id:
                     if self._subtitle_state and self._subtitle_state.get("episodeId") != ep_id:
                         self._subtitle_state = None
@@ -810,6 +863,8 @@ class RemoteBroker:
                     "version": version,
                     "cues": [dict(c) for c in self._cues_sorted],
                 }
+                if force_clear:
+                    broadcast_payload["forceClear"] = True
             else:
                 if self._cues_episode_id and self._cues_episode_id != ep_id:
                     return
@@ -840,6 +895,10 @@ class RemoteBroker:
         cmd = _normalize_command(msg)
         if cmd is None:
             return
+        async with self._lock:
+            cid = self._controller_ids.get(ws)
+        if cid:
+            cmd["controllerId"] = cid
         sent = await self.send_to_producer(cmd)
         if not sent:
             try:

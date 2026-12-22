@@ -4,7 +4,7 @@
  * Progresso e palavras salvas sem rede entram numa fila e vão para POST /api/offline/sync ao reconectar. */
 'use strict';
 
-const SW_VERSION = '1.0.0-r22';
+const SW_VERSION = '1.0.0-r25';
 const SHELL = `aiyori-shell-${SW_VERSION}`;
 const API = `aiyori-api-${SW_VERSION}`;
 const OFF = 'aiyori-offline-v1';   // fixo: guarda mídias salvas e /__offline/pending (nunca invalidar em upgrades de shell)
@@ -21,8 +21,16 @@ const locked = (fn) => { const p = queue.then(fn, fn); queue = p.catch(() => {})
 
 function timeoutFetch(req, ms) {
   const ctl = new AbortController();
+  const onAbort = () => ctl.abort();
+  if (req && req.signal) {
+    if (req.signal.aborted) ctl.abort();
+    else req.signal.addEventListener('abort', onAbort, { once: true });
+  }
   const timer = setTimeout(() => ctl.abort(), ms);
-  return fetch(req, { signal: ctl.signal }).finally(() => clearTimeout(timer));
+  return fetch(req, { signal: ctl.signal }).finally(() => {
+    clearTimeout(timer);
+    if (req && req.signal) req.signal.removeEventListener('abort', onAbort);
+  });
 }
 
 async function readJson(key, fallback) {
@@ -104,8 +112,9 @@ async function shell(req) {
 // ---------- API ----------
 async function apiGet(req, path) {
   const snap = SNAPSHOT.test(path);
+  const isCinemaApi = path.startsWith('/api/cinema/');
   try {
-    const res = snap ? await timeoutFetch(req, 6000) : await fetch(req);
+    const res = snap ? await timeoutFetch(req, 6000) : (isCinemaApi ? await timeoutFetch(req, 15000) : await fetch(req));
     if (snap && res.ok) (await caches.open(API)).put(path, res.clone());
     return res;
   } catch {

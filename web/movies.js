@@ -65,7 +65,8 @@
     } else {
       art = h('div', { class: 'cinema-card-ph', text: item.title });
     }
-    const score = item.vote_average ? h('span', { class: 'cinema-card-score', text: `★ ${item.vote_average.toFixed(1)}` }) : null;
+    const ratingVal = Number(item.vote_average || item.rating || 0);
+    const score = ratingVal > 0 ? h('span', { class: 'cinema-card-score', text: `★ ${ratingVal.toFixed(1)}` }) : null;
     return h('a', { class: 'cinema-card', href: `#/movies/${item.media_type === 'tv' ? 'series' : item.media_type}/${item.id}` },
       h('div', { class: 'cinema-card-art' },
         art,
@@ -278,7 +279,9 @@
   }
 
   async function viewCinemaDetail(view, mediaType, tmdbId) {
-    const det = await api(`/api/tmdb/${encodeURIComponent(mediaType)}/${encodeURIComponent(tmdbId)}`);
+    const { signal } = H().viewScope;
+    const det = await api(`/api/tmdb/${encodeURIComponent(mediaType)}/${encodeURIComponent(tmdbId)}`, { signal });
+    if (!view.isConnected || signal.aborted) return;
     if (!det.item) {
       put(view, notConfiguredBox());
       return;
@@ -460,8 +463,10 @@
   }
 
   async function viewCinemaLibrary(view) {
+    const { signal } = H().viewScope;
     H().setBackdrop(null, 'cinema');
-    const data = await api('/api/tmdb/library');
+    const data = await api('/api/tmdb/library', { signal });
+    if (!view.isConnected || signal.aborted) return;
     const entries = data.entries || [];
     const unlinked = data.unlinked_files || [];
 
@@ -500,6 +505,7 @@
 
   window.AiyoriMovies = {
     viewMovies,
+    viewDetail: viewCinemaDetail,
     ui: { posterCard, openLinkModal, renderReleaseList, fmtBytes, iconPlay: ICO_PLAY, iconDownload: ICO_DOWNLOAD, iconSearch: ICO_SEARCH },
   };
 })();

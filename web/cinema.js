@@ -100,17 +100,17 @@
     const el = h('section', { class: 'hero hero-carousel cinema-hero' }, bars, stage,
       many ? h('div', { class: 'hero-arrows' }, arrow('a.prev', 'm15 6-6 6 6 6', -1), arrow('a.next', 'm9 6 6 6-6 6', 1)) : null);
 
-    const stop = () => { clearInterval(timer); window.removeEventListener('hashchange', stop); };
+    const stop = () => { if (timer) { clearInterval(timer); timer = 0; } };
     function start() {
       stop();
       const cinema = (window.AiyoriPrefs.config() || {}).cinema || {};
       if (!many || H().reducedMotion() || cinema.hero_autoplay === false) return;
-      window.addEventListener('hashchange', stop);
-      timer = setInterval(() => {
+      timer = H().viewScope.interval(() => {
         if (!el.isConnected) { stop(); return; }
-        if (!paused) select((idx + 1) % items.length, false);
+        if (!paused && !document.hidden) select((idx + 1) % items.length, false);
       }, 7000);
     }
+    H().viewScope.onAbort(stop);
     function select(next, manual) {
       idx = next;
       const item = items[idx];
@@ -145,8 +145,10 @@
   function continueRow(items) {
     const cards = items.map((r) => {
       const fill = h('span', {});
-      fill.style.width = `${Math.min(100, (100 * r.position) / r.duration)}%`;
-      const href = `#/movies/${r.type}/${r.vid.split(':')[0]}`;
+      const pct = r.duration > 0 ? Math.min(100, Math.max(0, (100 * (r.position || 0)) / r.duration)) : 0;
+      fill.style.width = `${pct}%`;
+      const baseId = String(r.vid || '').split(':')[0];
+      const href = `#/movies/${r.type}/${baseId}`;
       return h('a', { class: 'cinema-card cinema-resume', href, onclick: r.file_id ? (e) => { e.preventDefault(); H().openPlayer(r.file_id); } : null },
         h('div', { class: 'cinema-card-art' },
           r.poster ? art({ src: r.poster, alt: r.title, loading: 'lazy' }, r.title) : h('div', { class: 'cinema-card-ph', text: r.title }),
@@ -159,6 +161,18 @@
       h('h2', { text: T('movies.continue_title') }), H().createCarousel(track).wrap);
   }
 
+  function chevronDownIcon() {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'ico-svg cinema-select-chev');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', 'm6 9 6 6 6-6');
+    svg.appendChild(path);
+    return svg;
+  }
+
   function toolbar(q, type, genre) {
     const link = (params) => {
       const p = new URLSearchParams();
@@ -166,62 +180,71 @@
       const qs = p.toString();
       return qs ? `#/movies?${qs}` : '#/movies';
     };
-    const input = h('input', { type: 'search', value: q, placeholder: T('movies.search_ph'), autocomplete: 'off', enterkeyhint: 'search' });
-    const form = h('form', { class: 'cinema-search', onsubmit: (e) => { e.preventDefault(); go(link({ type, q: input.value.trim() })); } },
-      U().iconSearch(), input);
     const pills = [['', 'movies.filter_all'], ['movie', 'movies.nav_movies'], ['tv', 'movies.nav_series']]
       .map(([id, key]) => h('a', { class: `cinema-pill ${type === id ? 'active' : ''}`, href: link({ type: id, q, genre }), text: T(key) }));
-    const select = h('select', { 'aria-label': T('movies.genre_all') }, h('option', { value: '', text: T('movies.genre_all') }),
+    const select = h('select', { class: 'cinema-select', 'aria-label': T('movies.genre_all') }, h('option', { value: '', text: T('movies.genre_all') }),
       ...GENRES.map((g) => h('option', { value: g, text: g })));
     select.value = genre;
     select.addEventListener('change', () => go(link({ type, genre: select.value })));
-    return h('div', { class: 'cinema-toolbar' }, form,
-      h('div', { class: 'cinema-pills' }, ...pills, select,
+    const selectWrap = h('span', { class: 'cinema-select-wrap' }, select, chevronDownIcon());
+    return h('div', { class: 'cinema-toolbar' },
+      h('div', { class: 'cinema-pills' }, ...pills, selectWrap,
         h('a', { class: 'cinema-pill', href: '#/movies/addons', text: T('movies.addons_btn') })));
   }
 
   async function home(view, queryParams) {
+    const { signal } = H().viewScope;
     const q = (queryParams.get('q') || '').trim();
+    const topSearch = document.getElementById('search-input');
+    if (topSearch && document.activeElement !== topSearch) topSearch.value = q;
     const type = ['movie', 'tv'].includes(queryParams.get('type')) ? queryParams.get('type') : '';
     const genre = queryParams.get('genre') || '';
     const stype = type === 'tv' ? 'series' : type;
     const bar = toolbar(q, type, genre);
     H().setBackdrop(null, 'cinema');
     await window.AiyoriPrefs.load();
+    if (!view.isConnected || signal.aborted) return;
     const body = h('div', {}, h('p', { class: 'muted', text: T('a.loading') }));
     put(view, bar, body);
 
     const load = async () => {
       try {
         if (q) {
-          const res = await api(`/api/cinema/search?q=${enc(q)}&type=${enc(stype)}`);
+          const res = await api(`/api/cinema/search?q=${enc(q)}&type=${enc(stype)}`, { signal });
+          if (!view.isConnected || signal.aborted) return;
+          const items = Array.isArray(res && res.items) ? res.items : [];
+          const errors = Array.isArray(res && res.errors) ? res.errors : [];
           put(body, h('h2', { text: T('movies.results_for', { q }) }),
-            ...res.errors.map((e) => errorLine(e.addon, e.error)),
-            res.items.length ? h('div', { class: 'cinema-grid' }, ...res.items.map(card)) : empty(T('movies.empty_search')));
+            ...errors.map((e) => errorLine(e.addon, e.error)),
+            items.length ? h('div', { class: 'cinema-grid' }, ...items.map(card)) : empty(T('movies.empty_search')));
           return;
         }
-        const res = await api(`/api/cinema/home?type=${enc(stype)}&genre=${enc(genre)}`);
-        const rows = res.rows.map((r) => {
+        const res = await api(`/api/cinema/home?type=${enc(stype)}&genre=${enc(genre)}`, { signal });
+        if (!view.isConnected || signal.aborted) return;
+        const rawRows = Array.isArray(res && res.rows) ? res.rows : [];
+        const rows = rawRows.map((r) => {
+          const items = Array.isArray(r.items) ? r.items : [];
           const name = r.official ? T(r.type === 'movie' ? 'movies.row_popular_movies' : 'movies.row_popular_series')
             : `${r.name} · ${r.addon} (${typeLabel(r.type)})`;
           return h('section', { class: 'cinema-row' },
             h('h2', { text: name }),
             r.error ? errorLine(r.addon, r.error) : null,
             r.stale ? h('p', { class: 'cinema-warn', text: T('movies.stale_cache') }) : null,
-            r.items.length ? strip(r.items) : null);
+            items.length ? strip(items) : null);
         });
-        if (!view.isConnected) return;
-        const top = highlights(res.rows);
-        const seen = genre ? [] : (await api('/api/cinema/continue').catch(() => ({ items: [] }))).items
-          .filter((r) => !stype || r.type === stype);
-        if (!view.isConnected) return;
-        const favs = genre ? [] : (await api('/api/cinema/favorites').catch(() => ({ items: [] }))).items
-          .filter((r) => !stype || r.type === stype);
-        if (!view.isConnected) return;
+        const top = highlights(rawRows.map((r) => ({ ...r, items: Array.isArray(r.items) ? r.items : [] })));
+        const [seenRes, favsRes] = genre ? [{ items: [] }, { items: [] }] : await Promise.all([
+          api('/api/cinema/continue', { signal }).catch(() => ({ items: [] })),
+          api('/api/cinema/favorites', { signal }).catch(() => ({ items: [] })),
+        ]);
+        if (!view.isConnected || signal.aborted) return;
+        const seen = (Array.isArray(seenRes && seenRes.items) ? seenRes.items : []).filter((r) => !stype || r.type === stype);
+        const favs = (Array.isArray(favsRes && favsRes.items) ? favsRes.items : []).filter((r) => !stype || r.type === stype);
         const favRow = favs.length ? h('section', { class: 'cinema-row', id: 'cinema-favorites' },
           h('h2', { text: T('movies.fav_title') }), strip(favs)) : null;
         put(body, top.length ? heroCarousel(top) : null, seen.length ? continueRow(seen) : null, favRow, ...(rows.length ? rows : [empty(T('movies.no_addon_rows'))]));
       } catch (e) {
+        if ((e && e.name === 'AbortError') || !view.isConnected || signal.aborted) return;
         put(body, empty(e.message), h('button', { class: 'btn', type: 'button', text: T('a.retry'), onclick: load }));
       }
     };
@@ -467,6 +490,7 @@
 
     let groups = [];
     let external = false;
+    const { signal } = H().viewScope;
     const load = async (vid, season, episode) => {
       current = { vid, season, episode };
       const mine = ++seq;
@@ -475,14 +499,17 @@
       filters.el.hidden = true;
       out.replaceChildren(h('p', { class: 'muted', text: T('a.loading') }));
       try {
-        const res = await api(`/api/cinema/streams/${mtype}/${enc(vid)}`);
-        if (mine !== seq) return;
-        groups = res.groups;
-        external = res.addon_subs.length > 0;
-        count.textContent = `(${groups.reduce((n, g) => n + g.streams.length, 0)})`;
-        filters.load(res);
+        const res = await api(`/api/cinema/streams/${mtype}/${enc(vid)}`, { signal });
+        if (mine !== seq || signal.aborted || !out.isConnected) return;
+        groups = Array.isArray(res && res.groups) ? res.groups : [];
+        external = Array.isArray(res && res.addon_subs) && res.addon_subs.length > 0;
+        count.textContent = `(${groups.reduce((n, g) => n + (g.streams || []).length, 0)})`;
+        filters.load({ ...res, groups, addon_subs: Array.isArray(res && res.addon_subs) ? res.addon_subs : [] });
         draw(groups);
-      } catch (e) { if (mine === seq) out.replaceChildren(empty(e.message)); }
+      } catch (e) {
+        if ((e && e.name === 'AbortError') || signal.aborted || !out.isConnected || mine !== seq) return;
+        out.replaceChildren(empty(e.message));
+      }
     };
 
     const provOut = h('div', {});
@@ -500,7 +527,7 @@
       finally { provBtn.disabled = false; }
     });
 
-    playbackMode().then((m) => { select.value = m; if (groups.length) draw(groups); });
+    playbackMode().then((m) => { if (!select.isConnected || signal.aborted) return; select.value = m; if (groups.length) draw(groups); }).catch(() => {});
     select.addEventListener('change', () => {
       draw(groups);
       saveMode(select.value).catch((e) => toast(e.message, 'bad'));
@@ -553,27 +580,46 @@
   }
 
   async function extraSections(box, mtype, id) {
+    const { signal } = H().viewScope;
     let res;
-    try { res = await api(`/api/cinema/extras/${mtype}/${enc(id)}`); } catch { return; }   // seções opcionais
+    try { res = await api(`/api/cinema/extras/${mtype}/${enc(id)}`, { signal }); } catch { return; }   // seções opcionais
+    if (!box.isConnected || signal.aborted) return;
     renderExtraSections(box, res);
   }
 
   // ---------- detalhes ----------
   async function detail(view, mtype, id) {
+    const { signal } = H().viewScope;
     if (id.startsWith('tmdb-')) {
-      const r = await api(`/api/cinema/resolve/${mtype}/${enc(id.slice(5))}`);
-      if (!view.isConnected) return;
-      if (r.imdb_id) location.replace(`#/movies/${mtype}/${r.imdb_id}`);
-      else put(view, empty(T('movies.meta_unavailable')));
+      const tmdbId = id.slice(5);
+      let r = null;
+      try {
+        r = await api(`/api/cinema/resolve/${mtype}/${enc(tmdbId)}`, { signal });
+      } catch (e) {
+        if ((e && e.name === 'AbortError') || signal.aborted || !view.isConnected) return;
+      }
+      if (!view.isConnected || signal.aborted) return;
+      if (r && r.imdb_id) { location.replace(`#/movies/${mtype}/${r.imdb_id}`); return; }
+      if (/^\d+$/.test(tmdbId) && window.AiyoriMovies && window.AiyoriMovies.viewDetail) {
+        await window.AiyoriMovies.viewDetail(view, mtype === 'series' ? 'tv' : 'movie', tmdbId);
+        return;
+      }
+      put(view, empty(T('movies.meta_unavailable')));
       return;
     }
-    const res = await api(`/api/cinema/meta/${mtype}/${enc(id)}`);
-    const m = res.item;
+    const res = await api(`/api/cinema/meta/${mtype}/${enc(id)}`, { signal });
+    if (!view.isConnected || signal.aborted) return;
+    const m = res && res.item;
     if (!m) {
-      put(view, empty(T('movies.meta_unavailable')), ...res.errors.map((e) => errorLine(e.addon, e.error)));
+      const errors = Array.isArray(res && res.errors) ? res.errors : [];
+      put(view, empty(T('movies.meta_unavailable')), ...errors.map((e) => errorLine(e.addon, e.error)));
       return;
     }
-    if (view.isConnected) H().setBackdrop(m.backdrop || m.poster, 'cinema');
+    m.genres = Array.isArray(m.genres) ? m.genres : [];
+    m.cast = Array.isArray(m.cast) ? m.cast : [];
+    m.director = Array.isArray(m.director) ? m.director : [];
+    m.videos = Array.isArray(m.videos) ? m.videos : [];
+    H().setBackdrop(m.backdrop || m.poster, 'cinema');
     const linkType = mtype === 'series' ? 'tv' : 'movie';
     const linkMedia = { media_type: linkType, id: m.id, title: m.title, year: m.year, poster: m.poster };
     let files = res.files || [];
@@ -737,6 +783,7 @@
       if (view.isConnected) history.replaceState(null, '', `#/movies/discover?${p}`);
     };
 
+    const { signal } = H().viewScope;
     async function run(append) {
       sync();
       const mine = ++seq;
@@ -751,10 +798,10 @@
       const params = new URLSearchParams({ type: typeSel.value, catalog: catSel.value, genre: genreSel.value, skip: String(skip) });
       if (yearSel.value) params.set('year', yearSel.value);
       try {
-        const res = await api(`/api/cinema/discover?${params}`);
-        if (mine !== seq) return;
+        const res = await api(`/api/cinema/discover?${params}`, { signal });
+        if (mine !== seq || signal.aborted || !view.isConnected) return;
         skip = res.skip_next;
-        const fresh = res.items.filter((i) => !seen.has(i.id) && seen.add(i.id));
+        const fresh = (Array.isArray(res && res.items) ? res.items : []).filter((i) => !seen.has(i.id) && seen.add(i.id));
         if (!append) grid.replaceChildren();
         grid.append(...fresh.map(card));
         if (!seen.size) put(grid, h('div', { class: 'empty glass disc-empty', text: T('movies.disc_empty') }));
@@ -762,19 +809,23 @@
         warn.textContent = res.error || (res.stale ? T('movies.stale_cache') : '');
         more.hidden = !res.has_more;
       } catch (e) {
-        if (mine !== seq) return;
+        if ((e && e.name === 'AbortError') || mine !== seq || signal.aborted || !view.isConnected) return;
         if (!append) put(grid, h('div', { class: 'empty glass disc-empty', text: e.message }));
         else toast(e.message, 'bad');
-      } finally { if (mine === seq) more.disabled = false; }
+      } finally { if (mine === seq && !signal.aborted) more.disabled = false; }
     }
 
     async function loadCatalogs(wantedCatalog, wantedGenre) {
       const mine = ++seq;
       try {
-        const res = await api(`/api/cinema/catalogs?type=${enc(typeSel.value)}`);
-        if (mine !== seq) return;
-        catalogs = res.catalogs;
-      } catch (e) { if (mine === seq) put(grid, h('div', { class: 'empty glass disc-empty', text: e.message })); return; }
+        const res = await api(`/api/cinema/catalogs?type=${enc(typeSel.value)}`, { signal });
+        if (mine !== seq || signal.aborted || !view.isConnected) return;
+        catalogs = Array.isArray(res && res.catalogs) ? res.catalogs : [];
+      } catch (e) {
+        if ((e && e.name === 'AbortError') || mine !== seq || signal.aborted || !view.isConnected) return;
+        put(grid, h('div', { class: 'empty glass disc-empty', text: e.message }));
+        return;
+      }
       catSel.replaceChildren(...catalogs.map((c) => option(c.key, c.official ? c.name : `${c.name} · ${c.addon}`)));
       if (catalogs.some((c) => c.key === wantedCatalog)) catSel.value = wantedCatalog;
       fillGenres(wantedGenre);
@@ -795,8 +846,10 @@
 
   // ---------- gerenciador de addons ----------
   async function addons(view) {
+    const { signal } = H().viewScope;
     H().setBackdrop(null, 'cinema');
     await window.AiyoriPrefs.load();
+    if (!view.isConnected || signal.aborted) return;
     const title = h('h2', { text: T('movies.addons_title') });
     if (!window.AiyoriPrefs.isLocal()) { put(view, h('div', { class: 'cinema-addon-page' }, title, empty(T('movies.addons_local_only')))); return; }
     const cfg = window.AiyoriPrefs.config() || {};
@@ -879,7 +932,9 @@
       h('div', { class: 'field' }, h('label', { text: T('movies.mode_label') }), mode),
       list, restore,
       h('details', { class: 'cinema-addon-box glass' }, h('summary', { text: T('movies.addons_engine') }), engine)));
-    draw(await api('/api/cinema/addons'));
+    const data = await api('/api/cinema/addons', { signal });
+    if (!view.isConnected || signal.aborted) return;
+    draw({ addons: Array.isArray(data && data.addons) ? data.addons : [] });
   }
 
   window.AiyoriCinema = { home, detail, addons, discover, watch };
