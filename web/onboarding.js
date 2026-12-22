@@ -121,22 +121,59 @@
   function diagBlock() {
     const media = envDiag && envDiag.media ? envDiag.media : null;
     const aria = envDiag && envDiag.aria2 ? envDiag.aria2 : null;
-    const row = (id, title, ok, detail) => h('div', { class: `ob-diag-row ${ok === null ? 'wait' : (ok ? 'ok' : 'warn')}`, id },
+    const row = (id, title, ok, detail, action = null) => h('div', { class: `ob-diag-row ${ok === null ? 'wait' : (ok ? 'ok' : 'warn')}`, id },
       statusSvg(ok !== false),
       h('span', { class: 'ob-diag-txt' },
         h('b', { text: title }),
-        h('small', { text: detail })));
+        h('small', { text: detail })),
+      action);
 
     const ffDetail = !media ? T('ob.diag_checking')
       : (media.ffmpeg ? (media.encoder_label ? T('ob.diag_ffmpeg_ok', { enc: media.encoder_label }) : T('ob.diag_ffmpeg_ok_plain'))
         : T('ob.diag_ffmpeg_miss'));
+    const ariaBusy = aria && (aria.state === 'downloading' || aria.state === 'extracting');
     const ariaDetail = !aria ? T('ob.diag_checking')
-      : (aria.available ? T('ob.diag_aria2_ok') : T('ob.diag_aria2_miss'));
+      : (aria.available ? T('ob.diag_aria2_ok')
+        : (ariaBusy ? T('dl.aria_busy', { pct: Math.round(Number(aria.percent) || 0) })
+          : (aria.state === 'error'
+            ? (aria.error_code === 'unsupported_platform' ? T('dl.aria_unsupported') : T('dl.aria_err', { err: aria.error || aria.error_code || 'error' }))
+            : T('ob.diag_aria2_miss'))));
+
+    let ariaAct = null;
+    if (aria && !aria.available && cfg && cfg.is_local && aria.supported !== false) {
+      ariaAct = h('button', {
+        type: 'button',
+        class: 'btn ghost ob-diag-act',
+        id: 'ob-aria2-install',
+        disabled: !!ariaBusy,
+        text: ariaBusy ? T('dl.aria_busy', { pct: Math.round(Number(aria.percent) || 0) }) : T('dl.aria_install'),
+        onclick: async () => {
+          const poll = async () => {
+            if (!dlg || step !== 2) return;
+            try {
+              const st = await hub().api('/api/tools/aria2/status');
+              envDiag = { ...(envDiag || {}), aria2: st };
+              render();
+              if (st.state === 'downloading' || st.state === 'extracting') setTimeout(poll, 1200);
+              else if (st.available) hub().toast(T('dl.aria_installed'), 'ok');
+            } catch { /* ignora erro transitório no polling */ }
+          };
+          try {
+            const st = await hub().api('/api/tools/aria2/install', { method: 'POST' });
+            envDiag = { ...(envDiag || {}), aria2: st };
+            render();
+            if (st.state === 'downloading' || st.state === 'extracting') setTimeout(poll, 1200);
+          } catch (e) {
+            hub().toast(e.message, 'bad');
+          }
+        },
+      });
+    }
 
     const essential = h('div', { class: 'ob-diag-box', id: 'ob-diag-essential' },
       h('span', { class: 'ob-legend', text: T('ob.diag_essential') }),
       row('ob-diag-ffmpeg', T('ob.diag_ffmpeg'), media ? !!media.ffmpeg : null, ffDetail),
-      row('ob-diag-aria2', T('ob.diag_aria2'), aria ? !!aria.available : null, ariaDetail));
+      row('ob-diag-aria2', T('ob.diag_aria2'), aria ? !!aria.available : null, ariaDetail, ariaAct));
 
     const providers = (cfg && cfg.llm && cfg.llm.providers) || [
       { id: 'gemini', label: 'Gemini', has_api_key: false },

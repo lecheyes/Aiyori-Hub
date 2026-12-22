@@ -345,6 +345,30 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the check_app_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-check-app-update",
+          "markdownDescription": "Enables the check_app_update command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the install_app_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-install-app-update",
+          "markdownDescription": "Enables the install_app_update command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the check_app_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-check-app-update",
+          "markdownDescription": "Denies the check_app_update command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the install_app_update command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-install-app-update",
+          "markdownDescription": "Denies the install_app_update command without any pre-configured scope."
+        },
+        {
           "description": "No features are enabled by default, as we believe\nthe clipboard can be inherently dangerous and it is \napplication specific if read and/or write access is needed.\n\nClipboard interaction needs to be explicitly enabled.\n",
           "type": "string",
           "const": "clipboard-manager:default",

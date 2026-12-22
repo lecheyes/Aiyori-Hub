@@ -952,6 +952,121 @@ def test_cr_rpc_isolation_spoofing_limits_and_open_episode(remote_env) -> None:
                     }
 
 
+def test_cr_browse_and_categories_schema_bounds(remote_env) -> None:
+    from hub import remote_routes
+
+    assert "browse" in remote_routes.ALLOWED_CR_OPS
+    assert "categories" in remote_routes.ALLOWED_CR_OPS
+
+    app, _ = remote_env
+    with TestClient(app) as client:
+        with client.websocket_connect(
+            "/ws/remote?role=producer",
+            headers={"origin": "chrome-extension://abcdef"},
+        ) as prod:
+            with client.websocket_connect("/ws/remote?role=controller") as ctl:
+                cid = ctl.receive_json()["controllerId"]
+
+                # categories limpa params extras
+                ctl.send_json({
+                    "type": "cr_request",
+                    "reqId": "c-1",
+                    "op": "categories",
+                    "params": {"extra": "ignored", "sort": "popular"},
+                })
+                assert prod.receive_json() == {
+                    "type": "cr_request",
+                    "controllerId": cid,
+                    "reqId": "c-1",
+                    "op": "categories",
+                    "params": {},
+                }
+
+                # browse com defaults
+                ctl.send_json({
+                    "type": "cr_request",
+                    "reqId": "b-def",
+                    "op": "browse",
+                    "params": {},
+                })
+                assert prod.receive_json() == {
+                    "type": "cr_request",
+                    "controllerId": cid,
+                    "reqId": "b-def",
+                    "op": "browse",
+                    "params": {"sort": "popular", "start": 0, "n": 24},
+                }
+
+                # browse válido completo
+                ctl.send_json({
+                    "type": "cr_request",
+                    "reqId": "b-ok",
+                    "op": "browse",
+                    "params": {
+                        "sort": "simulcast",
+                        "category": "slice of life",
+                        "start": 24,
+                        "n": 12,
+                    },
+                })
+                assert prod.receive_json() == {
+                    "type": "cr_request",
+                    "controllerId": cid,
+                    "reqId": "b-ok",
+                    "op": "browse",
+                    "params": {
+                        "sort": "simulcast",
+                        "category": "slice of life",
+                        "start": 24,
+                        "n": 12,
+                    },
+                }
+
+                # Payloads inválidos são descartados pelo broker
+                bad_params = [
+                    {"sort": "popularity"},
+                    {"sort": "evil"},
+                    {"sort": 123},
+                    {"sort": "popular", "extra": 1},
+                    {"sort": "popular", "start": -1},
+                    {"sort": "popular", "start": 2001},
+                    {"sort": "popular", "start": True},
+                    {"sort": "popular", "n": 0},
+                    {"sort": "popular", "n": 25},
+                    {"sort": "popular", "n": False},
+                    {"sort": "popular", "category": "../bad"},
+                    {"sort": "popular", "category": "Action"},
+                    {"sort": "popular", "category": "a&b=c"},
+                    {"sort": "popular", "category": "x" * 33},
+                ]
+                for i, params in enumerate(bad_params):
+                    ctl.send_json({
+                        "type": "cr_request",
+                        "reqId": f"b-bad-{i}",
+                        "op": "browse",
+                        "params": params,
+                    })
+                    assert remote_routes._normalize_cr_request(
+                        {"type": "cr_request", "reqId": f"b-bad-{i}", "op": "browse", "params": params},
+                        cid,
+                    ) is None
+
+                # Confirma que nenhum dos inválidos chegou ao producer
+                ctl.send_json({
+                    "type": "cr_request",
+                    "reqId": "b-sentinel",
+                    "op": "browse",
+                    "params": {"sort": "new", "start": 0, "n": 10},
+                })
+                assert prod.receive_json() == {
+                    "type": "cr_request",
+                    "controllerId": cid,
+                    "reqId": "b-sentinel",
+                    "op": "browse",
+                    "params": {"sort": "new", "start": 0, "n": 10},
+                }
+
+
 def test_ext_state_replay_sanitization_and_ext_commands(remote_env) -> None:
     app, _ = remote_env
     with TestClient(app) as client:

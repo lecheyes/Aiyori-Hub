@@ -19,6 +19,7 @@ use crate::sidecar::SidecarManager;
 pub struct AppState {
     pub sidecar: Arc<SidecarManager>,
     pub quitting: Arc<AtomicBool>,
+    pub updating: Arc<AtomicBool>,
 }
 
 fn collect_search_dirs() -> Vec<PathBuf> {
@@ -49,10 +50,12 @@ pub fn run() {
 
     let sidecar_mgr = Arc::new(SidecarManager::new(config.port, data_dir.clone()));
     let quitting = Arc::new(AtomicBool::new(false));
+    let updating = Arc::new(AtomicBool::new(false));
 
     let state = AppState {
         sidecar: Arc::clone(&sidecar_mgr),
         quitting: Arc::clone(&quitting),
+        updating: Arc::clone(&updating),
     };
 
     let setup_sidecar = Arc::clone(&sidecar_mgr);
@@ -69,6 +72,10 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            updater::check_app_update,
+            updater::install_app_update
+        ])
         .setup(move |app| {
             let quit_flag = Arc::clone(&setup_quitting);
             let quit_sidecar = Arc::clone(&setup_sidecar);

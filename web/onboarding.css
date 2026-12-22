@@ -58,7 +58,9 @@
 .ob-diag-row.warn .ob-diag-ico { color: var(--warn); }
 .ob-diag-row.wait .ob-diag-ico { color: var(--muted); }
 .ob-diag-ico { width: 18px; height: 18px; flex: none; }
-.ob-diag-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ob-diag-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+.ob-diag-row .ob-diag-act { margin-left: auto; flex: none; min-height: 34px; padding: 6px 12px; font-size: 13px; }
+@media (max-width: 560px) { .ob-diag-row { flex-wrap: wrap; } .ob-diag-row .ob-diag-act { margin-left: 28px; } }
 .ob-diag-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .ob-ok { color: var(--ok); }
 .ob-bad { color: var(--bad); }

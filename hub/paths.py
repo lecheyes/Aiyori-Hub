@@ -42,6 +42,11 @@ def bin_dir() -> Path:
     return exe_dir() / "bin"
 
 
+def user_bin_dir() -> Path:
+    """Pasta gravável para binários baixados sob demanda (compatível com dev e sidecar Tauri)."""
+    return user_data_dir() / "bin"
+
+
 def user_data_dir() -> Path:
     """Pasta gravável de dados do usuário (AIYORI_HUB_DATA > %LocalAppData%\\AiyoriHub\\data se congelado > ./data)."""
     env = os.environ.get("AIYORI_HUB_DATA")

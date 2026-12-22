@@ -4,7 +4,7 @@
  * Progresso e palavras salvas sem rede entram numa fila e vão para POST /api/offline/sync ao reconectar. */
 'use strict';
 
-const SW_VERSION = '1.0.0-r19';
+const SW_VERSION = '1.0.0-r22';
 const SHELL = `aiyori-shell-${SW_VERSION}`;
 const API = `aiyori-api-${SW_VERSION}`;
 const OFF = 'aiyori-offline-v1';   // fixo: guarda mídias salvas e /__offline/pending (nunca invalidar em upgrades de shell)

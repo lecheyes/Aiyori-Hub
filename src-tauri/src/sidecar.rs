@@ -475,6 +475,10 @@ impl SidecarManager {
         self.data_dir().join("logs")
     }
 
+    pub fn is_shutdown_done(&self) -> bool {
+        self.inner.lock().map(|g| g.shutdown_done).unwrap_or(false)
+    }
+
     pub fn start(
         &self,
         cmd_spec: &SidecarCommand,
@@ -837,5 +841,15 @@ mod tests {
         assert!(resolve_sidecar_command(Some(&exe_dir), None, None, None).is_err());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn shutdown_marks_manager_done_and_is_idempotent() {
+        let mgr = SidecarManager::new(18770, PathBuf::from("data"));
+        assert!(!mgr.is_shutdown_done());
+        mgr.shutdown();
+        assert!(mgr.is_shutdown_done());
+        mgr.shutdown();
+        assert!(mgr.is_shutdown_done());
     }
 }

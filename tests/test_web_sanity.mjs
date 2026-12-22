@@ -274,7 +274,7 @@ test('módulos em web/modules/, precache SW r4 e botão de diagnóstico i18n', (
   const html = fs.readFileSync(path.join(WEB_DIR, 'index.html'), 'utf8');
   const settingsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'settings-view.js'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r19'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r22'/);
   assert.match(swSrc, /const\s+OFF\s*=\s*'aiyori-offline-v1'/);
 
   const moduleFiles = listJsFiles(path.join(WEB_DIR, 'modules')).map((f) => `/modules/${f}`);
@@ -439,6 +439,8 @@ test('remote-view.js: rota #/remote, protocolo WS dinâmico, anti-elástico, Wak
     'rem.sub_reveal_pause', 'rem.sub_reveal_pause_tip',
     'rem.tab_control', 'rem.tab_catalog',
     'rem.cat_continue', 'rem.cat_watchlist', 'rem.cat_search_ph', 'rem.cat_refresh', 'rem.cat_back',
+    'rem.cat_explore', 'rem.cat_sort_popular', 'rem.cat_sort_new', 'rem.cat_sort_simulcast',
+    'rem.cat_genre_all', 'rem.cat_genre', 'rem.cat_load_more', 'rem.cat_filters_aria',
     'rem.cat_loading', 'rem.cat_empty', 'rem.cat_search_hint', 'rem.cat_opening',
     'rem.cat_seasons', 'rem.cat_episodes', 'rem.cat_season_n', 'rem.cat_ep_n',
     'rem.cat_err_auth', 'rem.cat_err_offline', 'rem.cat_err_generic', 'rem.cat_err_timeout',
@@ -461,4 +463,255 @@ test('remote-view.js: rota #/remote, protocolo WS dinâmico, anti-elástico, Wak
 
   assert.match(remoteSrc, /async function loadCatalogSection\(section\)\s*\{[\s\S]*?cat\.searchTimer[\s\S]*?cat\.detailSeq\s*\+=\s*1;/);
   assert.match(remoteSrc, /async function openSeriesDetail\(item\)\s*\{[\s\S]*?cat\.searchTimer[\s\S]*?const seq = \+\+cat\.detailSeq;/);
+
+  // Explore / Browse: pill, filtros, Carregar mais com proteção de corrida e params limitados
+  assert.match(remoteSrc, /onclick:\s*\(\)\s*=>\s*loadCatalogSection\('browse'\)/);
+  assert.match(remoteSrc, /sendCrRequest\('categories',\s*\{\}\)/);
+  assert.match(remoteSrc, /function browseParams\(start\)\s*\{\s*const params = \{ sort: cat\.browse\.sort, start, n: 24 \};/);
+  assert.match(remoteSrc, /async function loadMoreBrowse\(\)\s*\{[\s\S]*?cat\.browse\.loadingMore[\s\S]*?const seq = cat\.listSeq;[\s\S]*?seq !== cat\.listSeq/);
+  assert.match(remoteSrc, /class: 'rm-cat-more-btn'/);
+  for (const sel of ['.rm-cat-filters', '.rm-cat-chip', '.rm-cat-genre-sel', '.rm-cat-more-btn']) {
+    assert.ok(cssSrc.includes(sel), `CSS ${sel} ausente`);
+  }
+  const browseCss = cssSrc.slice(cssSrc.indexOf('/* Explore / Browse'), cssSrc.indexOf('/* ---------- Drawer Extens'));
+  assert.doesNotMatch(browseCss, /#[0-9a-fA-F]{3,8}\b|\brgba?\(\s*\d/, 'Explore CSS deve usar apenas tokens');
+});
+
+function loadSettingsEnv() {
+  const makeNode = (tag = 'div', attrs = {}, ...kids) => {
+    const listeners = new Map();
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      hidden: false,
+      disabled: false,
+      textContent: '',
+      className: '',
+      id: '',
+      href: '',
+      target: '',
+      rel: '',
+      style: { width: '' },
+      attrs: {},
+      children: [],
+      setAttribute(k, v) { node.attrs[k] = String(v); },
+      getAttribute(k) { return node.attrs[k]; },
+      removeAttribute(k) { delete node.attrs[k]; },
+      addEventListener(ev, fn) { listeners.set(ev, [...(listeners.get(ev) || []), fn]); },
+      async dispatch(ev) {
+        for (const fn of (listeners.get(ev) || [])) await fn({ target: node });
+      },
+      replaceChildren(...cs) { node.children = cs.flat().filter(Boolean); },
+      append(...cs) { node.children.push(...cs.flat().filter(Boolean)); },
+    };
+    if (attrs && typeof attrs === 'object') {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === 'text') node.textContent = String(v);
+        else if (k === 'class') node.className = String(v);
+        else if (k === 'role' || k === 'aria-live' || k === 'aria-busy') node.attrs[k] = String(v);
+        else node[k] = v;
+      }
+    }
+    if (kids.length) node.children = kids.flat().filter(Boolean);
+    return node;
+  };
+  const ctx = {
+    window: null,
+    document: { body: makeNode('body') },
+    t: (k, params) => {
+      let s = k;
+      if (params) {
+        for (const [pk, pv] of Object.entries(params)) s += `:${pk}=${pv}`;
+      }
+      return s;
+    },
+    h: (tag, attrs, ...kids) => makeNode(tag, attrs, ...kids),
+    put: (parent, ...kids) => { parent.replaceChildren(...kids.flat().filter(Boolean)); },
+    extLink: (href, text, cls) => makeNode('a', { href, text, class: cls, target: '_blank', rel: 'noopener noreferrer' }),
+    api: async () => null,
+    svgIcon: () => makeNode('svg'),
+    setBackdrop: () => {},
+    toast: () => {},
+    URL,
+    Set,
+    Promise,
+    Number,
+    Math,
+    String,
+    Object,
+    Boolean,
+    setTimeout,
+  };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(WEB_DIR, 'modules', 'settings-view.js'), 'utf8'), ctx, { filename: 'settings-view.js' });
+  return { settings: ctx.AiyoriSettings, makeNode };
+}
+
+test('settings-view.js: Tauri updater automático, progresso, bloqueio de clique duplo, erro e fallback navegador/LAN', async () => {
+  const { settings, makeNode } = loadSettingsEnv();
+
+  // 1) Detecção estrita de Tauri + loopback
+  const mockInvoke = async () => null;
+  assert.equal(settings.isTauriDesktop({ location: { protocol: 'http:', hostname: '127.0.0.1' } }), false);
+  assert.equal(settings.isTauriDesktop({ location: { protocol: 'http:', hostname: '127.0.0.1' }, __TAURI__: { core: { invoke: mockInvoke } } }), true);
+  assert.equal(settings.isTauriDesktop({ location: { protocol: 'http:', hostname: 'localhost' }, __TAURI_INTERNALS__: { invoke: mockInvoke } }), true);
+  assert.equal(settings.isTauriDesktop({ location: { protocol: 'tauri:', hostname: 'localhost' }, __TAURI_INTERNALS__: { invoke: mockInvoke } }), true);
+  assert.equal(settings.isTauriDesktop({ location: { protocol: 'http:', hostname: '192.168.1.25' }, __TAURI__: { core: { invoke: mockInvoke } } }), false);
+
+  // 2) Fallback em navegador / LAN (nunca chama invoke)
+  let invokeCalled = false;
+  const browserSlot = makeNode('div', { id: 'upd-slot' });
+  await settings.mountUpdateControl(browserSlot, {
+    win: {
+      location: { protocol: 'http:', hostname: '192.168.1.25' },
+      __TAURI__: { core: { invoke: async () => { invokeCalled = true; return null; } } },
+    },
+    fetchApi: async () => ({ available: true, latest: '2.1.0', url: 'https://github.com/lecheyes/Aiyori-Hub/releases/tag/v2.1.0' }),
+  });
+  assert.equal(invokeCalled, false);
+  assert.equal(browserSlot.children.length, 1);
+  assert.equal(browserSlot.children[0].tagName, 'A');
+  assert.equal(browserSlot.children[0].className, 'upd-badge');
+  assert.equal(browserSlot.children[0].href, 'https://github.com/lecheyes/Aiyori-Hub/releases/tag/v2.1.0');
+
+  // 3) Tauri desktop: progresso, bloqueio de clique duplo e erro com link manual
+  let progressHandler = null;
+  let unlistenCalls = 0;
+  let installCalls = 0;
+  let rejectInstall = null;
+  const tauriWin = {
+    location: { protocol: 'http:', hostname: '127.0.0.1' },
+    __TAURI__: {
+      core: {
+        invoke: async (cmd) => {
+          if (cmd === 'check_app_update') {
+            return {
+              available: true,
+              currentVersion: '2.0.1',
+              version: '2.1.0',
+              url: 'https://github.com/lecheyes/Aiyori-Hub/releases/latest',
+            };
+          }
+          if (cmd === 'install_app_update') {
+            installCalls += 1;
+            return new Promise((_, reject) => { rejectInstall = reject; });
+          }
+          throw new Error(`unexpected cmd ${cmd}`);
+        },
+      },
+      event: {
+        listen: async (name, cb) => {
+          assert.equal(name, 'aiyori-update-progress');
+          progressHandler = cb;
+          return async () => { unlistenCalls += 1; };
+        },
+      },
+    },
+  };
+  const desktopSlot = makeNode('div', { id: 'upd-slot' });
+  await settings.mountUpdateControl(desktopSlot, {
+    win: tauriWin,
+    fetchApi: async () => ({ available: true, latest: '2.1.0', url: 'https://github.com/lecheyes/Aiyori-Hub/releases/tag/v2.1.0' }),
+  });
+  const [btn, bar, errRow] = desktopSlot.children;
+  assert.equal(btn.id, 'upd-auto-btn');
+  assert.equal(btn.textContent, 'upd.action:v=2.1.0');
+  assert.equal(bar.hidden, true);
+  assert.equal(errRow.hidden, true);
+
+  // Dispara clique e simula clique duplo enquanto está baixando
+  const firstClick = btn.dispatch('click');
+  await Promise.resolve();
+  await btn.dispatch('click');
+  assert.equal(installCalls, 1, 'clique duplo deve ser bloqueado');
+  assert.equal(btn.disabled, true);
+  assert.equal(bar.hidden, false);
+  const barFill = bar.children[0];
+
+  // Eventos de progresso
+  progressHandler({ payload: { stage: 'downloading', percent: 42 } });
+  assert.equal(btn.textContent, 'upd.downloading:p=42');
+  assert.equal(barFill.style.width, '42%');
+
+  progressHandler({ payload: { stage: 'verifying' } });
+  assert.equal(btn.textContent, 'upd.verifying');
+  assert.equal(barFill.style.width, '100%');
+
+  progressHandler({ payload: { stage: 'installing' } });
+  assert.equal(btn.textContent, 'upd.installing');
+  assert.equal(barFill.style.width, '100%');
+
+  // Falha de assinatura/rede -> reabilita botão e mostra link manual
+  rejectInstall(new Error('signature mismatch'));
+  await firstClick;
+  assert.equal(unlistenCalls, 1);
+  assert.equal(btn.disabled, false);
+  assert.equal(btn.textContent, 'upd.action:v=2.1.0');
+  assert.equal(bar.hidden, true);
+  assert.equal(errRow.hidden, false);
+  assert.match(errRow.children[0].textContent, /signature mismatch/);
+  assert.equal(errRow.children[1].className, 'upd-manual-link');
+  assert.equal(errRow.children[1].href, 'https://github.com/lecheyes/Aiyori-Hub/releases/tag/v2.1.0');
+
+  // 4) Paridade dos 4 locales e CSS sem cores literais no bloco .upd-*
+  const updKeys = [
+    'upd.action', 'upd.downloading_init', 'upd.downloading',
+    'upd.verifying', 'upd.installing', 'upd.error', 'upd.manual_link',
+  ];
+  for (const code of LANGS) {
+    const langSrc = fs.readFileSync(path.join(LANG_DIR, `${code}.js`), 'utf8');
+    for (const k of updKeys) {
+      assert.ok(langSrc.includes(`"${k}":`), `chave ${k} faltando em web/lang/${code}.js`);
+    }
+  }
+  const cssSrc = fs.readFileSync(path.join(WEB_DIR, 'styles.css'), 'utf8');
+  const updStart = cssSrc.indexOf('.upd-slot {');
+  const updEnd = cssSrc.indexOf('@media (max-width: 767px) { .local-add', updStart);
+  assert.ok(updStart > 0 && updEnd > updStart, 'bloco CSS .upd-* deve existir');
+  const updCss = cssSrc.slice(updStart, updEnd);
+  assert.equal(/#[0-9a-fA-F]{3,8}\b|rgba?\((?!var\()|hsla?\(/.test(updCss), false, 'bloco .upd-* não deve conter cores literais');
+});
+
+test('aria2c 1-clique, alinhamento Remote Control e espaçamento CSS sem cores literais', () => {
+  const downloadsSrc = fs.readFileSync(path.join(WEB_DIR, 'downloads.js'), 'utf8');
+  assert.equal(downloadsSrc.includes('1_Instalar.bat'), false, 'downloads.js não deve citar 1_Instalar.bat');
+  assert.equal(downloadsSrc.includes('instalar_aria2.py'), false, 'downloads.js não deve citar instalar_aria2.py');
+  assert.ok(downloadsSrc.includes('/api/tools/aria2/install'), 'downloads.js deve chamar /api/tools/aria2/install');
+  assert.ok(downloadsSrc.includes('/api/tools/aria2/status'), 'downloads.js deve consultar /api/tools/aria2/status');
+
+  const requiredKeys = [
+    'dl.aria_title', 'dl.aria_missing_desc', 'dl.aria_install', 'dl.aria_busy',
+    'dl.aria_ready', 'dl.aria_installed', 'dl.aria_err', 'dl.aria_unsupported',
+    'dl.aria_local_only', 'bk.exporting', 'bk.exported',
+  ];
+  for (const code of LANGS) {
+    const src = fs.readFileSync(path.join(LANG_DIR, `${code}.js`), 'utf8');
+    assert.equal(src.includes('1_Instalar.bat'), false, `${code}.js não deve citar 1_Instalar.bat`);
+    assert.equal(src.includes('instalar_aria2.py'), false, `${code}.js não deve citar instalar_aria2.py`);
+    assert.equal(src.includes('venv\\Scripts\\python.exe'), false, `${code}.js não deve citar venv\\Scripts\\python.exe`);
+    for (const k of requiredKeys) {
+      assert.ok(src.includes(`"${k}":`), `chave ${k} faltando em web/lang/${code}.js`);
+    }
+  }
+
+  const cssSrc = fs.readFileSync(path.join(WEB_DIR, 'styles.css'), 'utf8');
+  assert.ok(cssSrc.includes(':not(.nbadge):not(.rm-nav-dot)'), 'sidebar deve excluir .rm-nav-dot das regras de span oculto');
+  assert.ok(cssSrc.includes('.sidebar .rm-nav-dot { position: absolute;'), 'sidebar recolhida deve posicionar .rm-nav-dot como absolute');
+  assert.ok(cssSrc.includes('body.side-expanded .sidebar .rm-nav-dot { position: static; margin-left: auto; }'), 'sidebar expandida deve devolver .rm-nav-dot ao fluxo');
+  assert.ok(cssSrc.includes('.set-pane .panel > * + * { margin-top: 12px; }'), 'ritmo vertical de .set-pane .panel deve valer globalmente');
+
+  const toolStart = cssSrc.indexOf('.tool-install {');
+  const toolEnd = cssSrc.indexOf('.unmatched {', toolStart);
+  assert.ok(toolStart > 0 && toolEnd > toolStart, 'bloco CSS .tool-install/.tool-progress deve existir');
+  const toolCss = cssSrc.slice(toolStart, toolEnd);
+  assert.equal(/#[0-9a-fA-F]{3,8}\b|rgba?\((?!var\()|hsla?\(/.test(toolCss), false, 'bloco .tool-* não deve conter cores literais');
+
+  const paneStart = cssSrc.indexOf('.set-pane .panel > * + *');
+  const paneEnd = cssSrc.indexOf('.settings-save {', paneStart);
+  assert.ok(paneStart > 0 && paneEnd > paneStart, 'bloco CSS .set-pane .panel deve existir');
+  const paneCss = cssSrc.slice(paneStart, paneEnd);
+  assert.equal(/#[0-9a-fA-F]{3,8}\b|rgba?\((?!var\()|hsla?\(/.test(paneCss), false, 'bloco .set-pane .panel não deve conter cores literais');
+
+  const settingsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'settings-view.js'), 'utf8');
+  assert.ok(settingsSrc.includes("T('bk.exporting')") && settingsSrc.includes("T('bk.exported')"), 'exportação de backup deve exibir estado e toast');
 });

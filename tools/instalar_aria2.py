@@ -5,18 +5,27 @@ Só Windows 64 bits. Nada é executado: o zip é lido em memória e apenas o ari
 """
 from __future__ import annotations
 
-import io
-import re
+import os
 import shutil
 import sys
-import zipfile
 from pathlib import Path
 
 import httpx
 
 ROOT = Path(__file__).resolve().parent.parent
-API = "https://api.github.com/repos/aria2/aria2/releases/latest"
-ASSET = re.compile(r"^aria2-[\d.]+-win-64bit-build\d+\.zip$")
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from hub.downloaders.aria2_installer import (  # noqa: E402
+    ALLOWED_URL_PREFIX,
+    ARIA2_API_URL,
+    ASSET_RX,
+    Aria2InstallError,
+    safe_extract_aria2_exe,
+)
+
+API = ARIA2_API_URL
+ASSET = ASSET_RX
 
 
 def main() -> int:
@@ -32,20 +41,16 @@ def main() -> int:
             print("Nenhum pacote win-64bit encontrado na release mais recente.")
             return 1
         url = assets[0]["browser_download_url"]
-        if not url.startswith("https://github.com/aria2/aria2/releases/download/"):
+        if not url.startswith(ALLOWED_URL_PREFIX):
             print("URL de download inesperada; abortado.")
             return 1
         print(f"Baixando {assets[0]['name']}…")
         data = c.get(url).content
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        member = next((n for n in z.namelist() if n.lower().endswith("/aria2c.exe") or n.lower() == "aria2c.exe"), None)
-        if not member:
-            print("aria2c.exe não está no pacote.")
-            return 1
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_suffix(".part")
-        tmp.write_bytes(z.read(member))
-        tmp.replace(dest)
+    exe_bytes = safe_extract_aria2_exe(data)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".part")
+    tmp.write_bytes(exe_bytes)
+    os.replace(tmp, dest)
     print(f"OK: {dest}")
     return 0
 
@@ -57,7 +62,7 @@ def run() -> int:
         return 0
     try:
         return main()
-    except (httpx.HTTPError, OSError, zipfile.BadZipFile, ValueError, KeyError) as e:
+    except (Aria2InstallError, httpx.HTTPError, OSError, ValueError, KeyError) as e:
         print(f"Não foi possível baixar o aria2c agora ({e.__class__.__name__}). "
               "Verifique a internet e rode de novo: venv\\Scripts\\python.exe tools\\instalar_aria2.py")
         return 1

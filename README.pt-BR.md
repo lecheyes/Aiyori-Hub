@@ -1,4 +1,4 @@
-# Aiyori Hub (`v2.0.1`)
+# Aiyori Hub (`v2.1.0`)
 
 [English](README.md) · [Changelog](CHANGELOG.md) · [Contribuir](CONTRIBUTING.md) · [Segurança](SECURITY.md)
 
@@ -24,11 +24,11 @@ Tudo roda no seu PC (`http://127.0.0.1:18770`). Sem conta, sem API paga.
 4. (Opcional) Adicione uma chave **gratuita** de IA (**Gemini**, **Groq**, **OpenRouter `:free`** ou **xAI**) em
    **Configurações → Motor de IA** para traduções sob demanda e explicações no contexto.
 5. (Opcional) Em **Configurações → Biblioteca & Rede**, adicione pastas de vídeos existentes ou configure provedores/addons.
-6. (Opcional) Para controle remoto via celular, catálogo Crunchyroll e sync SRS com o navegador, instale a extensão complementar: [lecheyes/aiyori-extension](https://github.com/lecheyes/aiyori-extension) (`v2.0.1`).
+6. (Opcional) Para controle remoto via celular, catálogo Crunchyroll e sync SRS com o navegador, instale a extensão complementar: [lecheyes/aiyori-extension](https://github.com/lecheyes/aiyori-extension) (`v2.1.0`).
 
-## Principais Recursos (`v2.0.1`)
-- **App Desktop Nativo (Tauri v2):** instalador Windows (NSIS), sidecar Python empacotado (`--onedir`), bandeja nativa e atualizações assinadas via GitHub Releases.
-- **Controle Remoto Mobile (`#/remote`) & Integração Web:** streaming WebRTC até `1080p`, Catálogo Crunchyroll (*Continuar*, *Minha Lista*, *Busca*, *Temporadas/Episódios*), Drawer de Controle da Extensão (`ext_state` sanitizado), Modo Estudo com Spoiler estritamente na pausa (`0px` layout shift) e **Sync SRS bidirecional** (`POST /api/srs/sync`).
+## Principais Recursos (`v2.1.0`)
+- **App Desktop Nativo (Tauri v2):** instalador Windows (NSIS), sidecar Python empacotado (`--onedir`), bandeja nativa, atualizador in-app com um clique (encerrando o sidecar com segurança via GitHub Releases) e instalador one-click do `aria2c`.
+- **Controle Remoto Mobile (`#/remote`) & Integração Web:** streaming WebRTC até `1080p`, Catálogo Crunchyroll (*Continuar*, *Minha Lista*, **Explorar** com *Populares*, *Novos*, *Simulcast*, gêneros e *Carregar mais*, *Busca*, *Temporadas/Episódios*), Drawer de Controle da Extensão (`ext_state` sanitizado), Modo Estudo com Spoiler estritamente na pausa (`0px` layout shift) e **Sync SRS bidirecional** (`POST /api/srs/sync`).
 - **IA Local (Ollama / OpenAI-compatible):** suporte a modelos locais além dos planos gratuitos em nuvem.
 - **Biblioteca & Descoberta (Animes):** varredura recursiva, reconhecimento de releases (`[Grupo] Título - 02 (1080p).mkv`, `S01E02`…), match automático/manual no AniList, calendário semanal/mensal, listas públicas, favoritos e "Continuar assistindo".
 - **Modo Cinema (Filmes & Séries):** alternador Animes ↔ Cinema no sidebar, metadados via **TMDB**, suporte a **addons Stremio** (escopos isolados `cinema`/`anime`), streaming via TorrServer local ou aria2 embutido e tema/configurações independentes.

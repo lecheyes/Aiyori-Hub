@@ -68,6 +68,7 @@ from .anizip import AniZip
 from .db import Database, file_id
 from .imghosts import csp_img_src, safe_img
 from .downloaders.aria2 import INSTALL_HINT, Aria2Error, Aria2Process, Aria2RPC, find_aria2
+from .downloaders.aria2_installer import Aria2Installer
 from .downloaders.pipeline import DownloadManager
 from .downloaders.torrent import MAX_PATH, resolve_source
 from .providers import ProviderError
@@ -106,7 +107,7 @@ def focus_index(cues: list[dict], at: float) -> int:
 
 
 CSP = (f"default-src 'self'; script-src 'self'; style-src 'self'; {csp_img_src()}; "
-       "media-src 'self' blob: mediastream:; connect-src 'self' ws: wss:; font-src 'self'; object-src 'none'; "
+       "media-src 'self' blob: mediastream:; connect-src 'self' ws: wss: ipc: http://ipc.localhost; font-src 'self'; object-src 'none'; "
        "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 
 LANG3 = {"eng": "en", "en": "en", "jpn": "ja", "ja": "ja", "spa": "es", "es": "es", "por": "pt-BR", "pob": "pt-BR",
@@ -178,13 +179,15 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                tts_service: ttsmod.TTSService | None = None,
                update_transport: httpx.AsyncBaseTransport | None = None,
                stremio_transport: httpx.AsyncBaseTransport | None = None, anime_ids_transport: httpx.AsyncBaseTransport | None = None,
-               discord_transport=None) -> FastAPI:
+               discord_transport=None,
+               aria2_installer: Aria2Installer | None = None) -> FastAPI:
     db = Database(cfgmod.data_dir() / "hub.db")
     update_cache: dict = {}
     cfgmod.ensure_default_library()      # pega-e-usa: data/downloads vira a pasta padrão na 1ª execução
     registry = ProviderRegistry(cfgmod.data_dir() / "providers", transport=provider_transport)
     aria2_state: dict = {"proc": None}
     aria2_lock = asyncio.Lock()
+    aria2_inst = aria2_installer if aria2_installer is not None else Aria2Installer()
 
     async def aria2() -> Aria2RPC:
         """RPC do aria2c; sobe o processo na primeira necessidade."""
@@ -202,9 +205,10 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
 
     def aria2_status() -> dict:
         proc = aria2_state["proc"]
-        available = aria2_rpc is not None or find_aria2() is not None
-        return {"available": available, "running": aria2_rpc is not None or bool(proc and proc.running),
-                "hint": "" if available else INSTALL_HINT}
+        return aria2_inst.status(
+            running=aria2_rpc is not None or bool(proc and proc.running),
+            available_override=aria2_rpc is not None,
+        )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -241,6 +245,7 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         jobs.close()
         hls.close()
         tts.close()
+        aria2_inst.close()
         ext_player.close()
         discord_rpc.close()
         if aria2_state["proc"]:
@@ -334,7 +339,7 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         return hostname in lan_host_cache["ips"]
 
     LAN_OPEN = ("/pair", "/styles.css", "/fonts/", "/logo.png", "/favicon.ico", "/manifest.json", "/icon-192.png", "/icon-512.png")
-    LAN_LOCAL_ONLY = ("/api/network/qr", "/api/network/rotate-token", "/api/system/", "/api/tts/kokoro/install", "/api/player/external/",
+    LAN_LOCAL_ONLY = ("/api/network/qr", "/api/network/rotate-token", "/api/system/", "/api/tts/kokoro/install", "/api/tools/aria2/install", "/api/player/external/",
                       "/api/backup/", "/api/storage/", "/api/cinema/addons", "/api/anime/addons",
                       "/api/cinema/cache", "/api/cinema/engine", "/api/cinema/library", "/api/ai/local/", "/api/srs/sync")
 
@@ -1807,6 +1812,15 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
     @app.get("/api/downloaders")
     async def list_downloaders():
         return {"downloaders": downloader_list(), "phase": 3}
+
+    @app.get("/api/tools/aria2/status")
+    async def tools_aria2_status():
+        return await run_in_threadpool(aria2_status)
+
+    @app.post("/api/tools/aria2/install")
+    async def tools_aria2_install(request: Request):
+        require_loopback(request)
+        return await run_in_threadpool(aria2_inst.start_install)
 
     @app.get("/api/downloads")
     async def downloads_list():

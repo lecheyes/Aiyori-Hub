@@ -4,6 +4,18 @@ All notable changes to **Aiyori Hub** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-22
+
+### Added
+- In-app one-click Tauri v2 Updater with download progress and safe Python sidecar shutdown before NSIS installation (with manual download fallback in browser/LAN sessions).
+- One-click `aria2c` installer in Settings, `#/downloads`, and Onboarding, saving to the writable `user_bin_dir` with HTTPS allowlist validation and anti-Zip-Slip / PE binary checks.
+- Crunchyroll **Explore** catalog in `#/remote` with `Popular`, `New`, `Simulcast`, genre selector, and `Load more` pagination (Service Worker `1.0.0-r22`, offline store `aiyori-offline-v1` preserved).
+
+### Fixed
+- Fixed `Remote Control` sidebar icon alignment in collapsed/tablet states (`.rm-nav-dot`).
+- Improved Settings / Data & Backup vertical spacing and `fetch` + Blob export UX with busy state and toast feedback.
+- Removed legacy `.bat`/`venv` installation hints across all 4 UI locales (`pt-BR`, `en`, `es`, `ja`).
+
 ## [2.0.1] - 2026-12-22
 
 ### Added

@@ -1074,6 +1074,17 @@
       reqSeq: 0,
       listSeq: 0,
       detailSeq: 0,
+      browse: {
+        sort: 'popular',
+        category: '',
+        categories: [],
+        categoriesState: 'idle',
+        total: 0,
+        nextStart: 0,
+        hasMore: false,
+        loadingMore: false,
+        moreError: '',
+      },
     };
     const pendingCrReqs = new Map();
 
@@ -1095,6 +1106,35 @@
       class: 'rm-cat-pill', type: 'button', 'aria-pressed': 'false',
       onclick: () => loadCatalogSection('watchlist'),
     }, h('span', { text: T('rem.cat_watchlist') }));
+    const catExploreBtn = h('button', {
+      class: 'rm-cat-pill', type: 'button', 'aria-pressed': 'false',
+      onclick: () => loadCatalogSection('browse'),
+    }, h('span', { text: T('rem.cat_explore') }));
+    const BROWSE_SORT_KEYS = { popular: 'rem.cat_sort_popular', new: 'rem.cat_sort_new', simulcast: 'rem.cat_sort_simulcast' };
+    const catSortBtns = Object.keys(BROWSE_SORT_KEYS).map((sort) => {
+      const btn = h('button', {
+        class: 'rm-cat-chip', type: 'button', 'aria-pressed': 'false',
+        onclick: () => {
+          if (cat.browse.sort === sort && cat.section === 'browse' && !cat.error) return;
+          cat.browse.sort = sort;
+          loadCatalogSection('browse');
+        },
+      }, h('span', { text: T(BROWSE_SORT_KEYS[sort]) }));
+      btn.dataset.sort = sort;
+      return btn;
+    });
+    const catGenreSel = h('select', {
+      class: 'rm-cat-genre-sel', 'aria-label': T('rem.cat_genre'),
+      onchange: () => {
+        const next = String(catGenreSel.value || '');
+        if (next === cat.browse.category) return;
+        cat.browse.category = next;
+        loadCatalogSection('browse');
+      },
+    }, h('option', { value: '', text: T('rem.cat_genre_all') }));
+    const catFilterBar = h('div', {
+      class: 'rm-cat-filters', role: 'group', 'aria-label': T('rem.cat_filters_aria'), hidden: true,
+    }, h('div', { class: 'rm-cat-chips' }, catSortBtns), catGenreSel);
     const catRefreshBtn = h('button', {
       class: 'rm-cat-icon-btn', type: 'button',
       title: T('rem.cat_refresh'), 'aria-label': T('rem.cat_refresh'),
@@ -1143,7 +1183,7 @@
     const catListView = h('div', { class: 'rm-cat-list-view' });
     const catDetailView = h('div', { class: 'rm-cat-detail-view', hidden: true });
     const catBrowseBar = h('div', { class: 'rm-cat-top' },
-      h('div', { class: 'rm-cat-pills', role: 'group' }, catContinueBtn, catWatchlistBtn),
+      h('div', { class: 'rm-cat-pills', role: 'group' }, catContinueBtn, catWatchlistBtn, catExploreBtn),
       catRefreshBtn,
     );
     const catSearchWrap = h('div', { class: 'rm-cat-search' },
@@ -1164,6 +1204,7 @@
     const catalogPane = h('div', { class: 'rm-pane-catalog', role: 'tabpanel', hidden: true },
       catBrowseBar,
       catSearchWrap,
+      catFilterBar,
       catListView,
       catDetailView,
     );
@@ -2012,6 +2053,81 @@
       catContinueBtn.setAttribute('aria-pressed', String(isCw));
       catWatchlistBtn.classList.toggle('on', isWl);
       catWatchlistBtn.setAttribute('aria-pressed', String(isWl));
+      const isBr = cat.section === 'browse';
+      catExploreBtn.classList.toggle('on', isBr);
+      catExploreBtn.setAttribute('aria-pressed', String(isBr));
+      for (const btn of catSortBtns) {
+        const on = isBr && btn.dataset.sort === cat.browse.sort;
+        btn.classList.toggle('on', on);
+        btn.setAttribute('aria-pressed', String(on));
+      }
+      if (catGenreSel.value !== cat.browse.category) catGenreSel.value = cat.browse.category;
+    }
+
+    function renderGenreOptions() {
+      const opts = [h('option', { value: '', text: T('rem.cat_genre_all') })];
+      for (const g of cat.browse.categories) {
+        opts.push(h('option', { value: g.id, text: g.title || g.id }));
+      }
+      put(catGenreSel, ...opts);
+      catGenreSel.value = cat.browse.category;
+    }
+
+    async function ensureBrowseCategories() {
+      if (cat.browse.categoriesState === 'loading' || cat.browse.categoriesState === 'ok') return;
+      cat.browse.categoriesState = 'loading';
+      try {
+        const data = await sendCrRequest('categories', {});
+        if (disposed) return;
+        const list = Array.isArray(data.items) ? data.items : [];
+        cat.browse.categories = list
+          .filter((g) => g && typeof g.id === 'string' && /^[a-z0-9][a-z0-9 -]{0,31}$/.test(g.id))
+          .slice(0, 32)
+          .map((g) => ({ id: g.id, title: String(g.title || g.id).slice(0, 60) }));
+        cat.browse.categoriesState = 'ok';
+        renderGenreOptions();
+      } catch (_) {
+        if (!disposed) cat.browse.categoriesState = 'idle';
+      }
+    }
+
+    function browseParams(start) {
+      const params = { sort: cat.browse.sort, start, n: 24 };
+      if (cat.browse.category) params.category = cat.browse.category;
+      return params;
+    }
+
+    function applyBrowsePage(data) {
+      cat.browse.total = Number.isFinite(data.total) ? Math.max(0, Math.trunc(data.total)) : 0;
+      cat.browse.hasMore = data.hasMore === true;
+      cat.browse.nextStart = cat.browse.hasMore && Number.isFinite(data.nextStart)
+        ? clamp(Math.trunc(data.nextStart), 0, 2000)
+        : 0;
+    }
+
+    async function loadMoreBrowse() {
+      if (cat.section !== 'browse' || cat.loading || cat.browse.loadingMore || !cat.browse.hasMore) return;
+      const seq = cat.listSeq;
+      const start = cat.browse.nextStart;
+      cat.browse.loadingMore = true;
+      cat.browse.moreError = '';
+      renderCatalogList();
+      try {
+        const data = await sendCrRequest('browse', browseParams(start));
+        if (disposed || seq !== cat.listSeq || cat.section !== 'browse') return;
+        const seen = new Set(cat.items.map((it) => it.id));
+        const fresh = (Array.isArray(data.items) ? data.items : []).filter((it) => it && it.id && !seen.has(it.id));
+        cat.items = cat.items.concat(fresh);
+        applyBrowsePage(data);
+      } catch (err) {
+        if (disposed || seq !== cat.listSeq) return;
+        cat.browse.moreError = String((err && err.message) || 'api_error');
+      } finally {
+        if (!disposed && seq === cat.listSeq) {
+          cat.browse.loadingMore = false;
+          if (!cat.series) renderCatalogList();
+        }
+      }
     }
 
     function switchMainTab(tab) {
@@ -2061,6 +2177,7 @@
     function renderCatalogList() {
       catBrowseBar.hidden = Boolean(cat.series);
       catSearchWrap.hidden = Boolean(cat.series);
+      catFilterBar.hidden = Boolean(cat.series) || cat.section !== 'browse';
       catListView.hidden = Boolean(cat.series);
       catDetailView.hidden = !cat.series;
       syncCatPills();
@@ -2119,7 +2236,24 @@
           badges.length ? h('div', { class: 'rm-cat-badges' }, badges) : null,
         ));
       });
-      put(catListView, h('div', { class: 'rm-cat-grid' }, cards));
+      put(catListView, h('div', { class: 'rm-cat-grid' }, cards), cat.section === 'browse' ? buildLoadMoreEl() : null);
+    }
+
+    function buildLoadMoreEl() {
+      const b = cat.browse;
+      if (b.moreError) {
+        return h('div', { class: 'rm-cat-more' },
+          h('p', { class: 'rm-cat-err-txt', text: crErrorMessage(b.moreError) }),
+          h('button', { class: 'rm-cat-retry', type: 'button', onclick: () => loadMoreBrowse() },
+            ICONS.refresh(), h('span', { text: T('rem.cat_load_more') })));
+      }
+      if (!b.hasMore) return null;
+      return h('div', { class: 'rm-cat-more' },
+        h('button', {
+          class: 'rm-cat-more-btn', type: 'button', disabled: b.loadingMore,
+          'aria-busy': String(b.loadingMore),
+          onclick: () => loadMoreBrowse(),
+        }, h('span', { text: b.loadingMore ? T('rem.cat_loading') : T('rem.cat_load_more') })));
     }
 
     function renderSeriesDetail() {
@@ -2142,6 +2276,7 @@
       );
 
       const parts = [head];
+      catFilterBar.hidden = true;
       if (s.loadingSeasons) {
         parts.push(h('p', { class: 'rm-cat-status', text: T('rem.cat_loading') }));
         put(catDetailView, ...parts);
@@ -2207,6 +2342,13 @@
       cat.series = null;
       cat.section = section;
       cat.error = '';
+      cat.browse.loadingMore = false;
+      cat.browse.moreError = '';
+      if (section === 'browse') {
+        cat.browse.hasMore = false;
+        cat.browse.nextStart = 0;
+        ensureBrowseCategories();
+      }
       if (section === 'search' && !cat.query) {
         cat.loading = false;
         cat.items = [];
@@ -2217,10 +2359,11 @@
       cat.loading = true;
       renderCatalogList();
       try {
-        const params = section === 'search' ? { q: cat.query } : {};
+        const params = section === 'search' ? { q: cat.query } : (section === 'browse' ? browseParams(0) : {});
         const data = await sendCrRequest(section, params);
         if (disposed || seq !== cat.listSeq) return;
         cat.items = Array.isArray(data.items) ? data.items : [];
+        if (section === 'browse') applyBrowsePage(data);
         cat.error = '';
       } catch (err) {
         if (disposed || seq !== cat.listSeq) return;
