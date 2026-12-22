@@ -1,0 +1,36 @@
+name: Feature Request
+description: Propose a new capability or enhancement for Aiyori Hub.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or pain point does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior, UI, or API change you have in mind.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Desktop shell (Tauri v2)
+        - Backend / API / SQLite
+        - Player / Subtitles / Study Mode
+        - Mobile Remote (#/remote) & WebRTC
+        - SRS / Vocabulary Sync
+        - Cinema Mode / Local Library
+        - Documentation / i18n
+        - Other
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Optional notes on workarounds or other approaches.

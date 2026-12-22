@@ -489,9 +489,16 @@
         }
       },
     }, watchBtnIcoOn, watchBtnLabel);
+    const stageFsEnterIco = ICONS.fullscreen();
+    const stageFsExitIco = ICONS.exitFullscreen();
+    const stageFsBtn = h('button', {
+      class: 'rm-stage-btn rm-stage-fs-btn', type: 'button',
+      title: T('rem.stream_fullscreen'), 'aria-label': T('rem.stream_fullscreen'),
+      onclick: (e) => { e.stopPropagation(); toggleFullscreen(); },
+    }, stageFsEnterIco);
     const stageBar = h('div', { class: 'rm-stage-bar' },
       stageLang,
-      h('div', { class: 'rm-stage-tools' }, watchBtn, swapBtn, spoilerBtn),
+      h('div', { class: 'rm-stage-tools' }, watchBtn, swapBtn, spoilerBtn, stageFsBtn),
     );
     const autoPauseBtn = h('button', {
       class: `rm-stage-btn${autoPauseOnLookup ? ' on' : ''}`, type: 'button',
@@ -613,6 +620,7 @@
     }, fsProgTrack);
     const fsExitIco = ICONS.exitFullscreen();
     const fsEnterIco = ICONS.fullscreen();
+    const fsControlsExitIco = ICONS.exitFullscreen();
     const fsControls = h('div', { class: 'rm-fs-controls' },
       h('div', { class: 'rm-fs-seek-row' }, fsTimeCur, fsProgSlider, fsTimeDur),
       h('div', { class: 'rm-fs-btn-row' },
@@ -649,10 +657,10 @@
           class: 'rm-fs-btn', type: 'button',
           'aria-label': T('rem.stream_exit_fullscreen'), title: T('rem.stream_exit_fullscreen'),
           onclick: (e) => { e.stopPropagation(); toggleFullscreen(); },
-        }, fsExitIco),
+        }, fsControlsExitIco),
       ),
     );
-    const videoWrapEl = h('div', { class: 'rm-video-wrap', hidden: true }, videoEl, seekFlashEl, videoStatusEl, unmuteBtn, fsControls);
+    const videoWrapEl = h('div', { class: 'rm-video-wrap', hidden: true }, videoEl, seekFlashEl, videoStatusEl, unmuteBtn);
 
     const qualButtons = ['1080p', '720p', '480p'].map((q) => h('button', {
       class: `rm-qual-btn${rtc.quality === q ? ' on' : ''}`, type: 'button', 'data-quality': q,
@@ -747,11 +755,12 @@
       blackHintEl,
     );
     const streamBar = h('div', { class: 'rm-stream-bar', hidden: true },
-      h('div', { class: 'rm-qual-group', role: 'group', 'aria-label': T('rem.stream_quality') }, qualButtons),
-      pcAudioBtn,
-      h('div', { class: 'rm-local-vol-wrap' }, localMuteBtn, localVolRange),
-      helpBtn,
-      fsBtn,
+      h('div', { class: 'rm-stream-scroll' },
+        h('div', { class: 'rm-qual-group', role: 'group', 'aria-label': T('rem.stream_quality') }, qualButtons),
+        pcAudioBtn,
+        h('div', { class: 'rm-local-vol-wrap' }, localMuteBtn, localVolRange),
+      ),
+      h('div', { class: 'rm-stream-actions' }, helpBtn, fsBtn),
     );
     const streamHudTop = h('div', {
       class: 'rm-hud-top', hidden: true,
@@ -799,7 +808,7 @@
           else { clearHudTimer(); setHudHidden(true); }
         }, SINGLE_TAP_DELAY_MS);
       },
-    }, videoWrapEl, streamHudTop, subOverlayEl);
+    }, videoWrapEl, streamHudTop, subOverlayEl, fsControls);
     const stageEl = h('div', { class: 'rm-stage', 'data-sub-size': sub.fontSize }, stageBar, studyBar, stageBody);
 
     // ---------- Sheet/Popover de Estudo (Fase 3) ----------
@@ -1937,7 +1946,23 @@
       }
     }
 
+    function markProducerOnline() {
+      const wasOffline = !state.hasProducer;
+      state.hasProducer = true;
+      if (typeof setRemoteActive === 'function') setRemoteActive(true);
+      setStatus('connected', 'rem.status_connected');
+      if (noticeEl.hidden === false && (noticeText.textContent === T('rem.notice_offline') || noticeText.textContent === T('rem.notice_disconnected'))) {
+        noticeEl.hidden = true;
+      }
+      if (wasOffline && cat.activeTab === 'catalog') {
+        const hasOfflineErr = (cat.series && cat.series.error === 'producer_offline')
+          || (!cat.series && cat.error === 'producer_offline');
+        if (hasOfflineErr) refreshCatalog();
+      }
+    }
+
     function handleExtState(msg) {
+      markProducerOnline();
       ext.provider = typeof msg.provider === 'string' ? msg.provider : 'offline';
       ext.providers = Array.isArray(msg.providers) ? msg.providers : [];
       ext.tracks = Array.isArray(msg.tracks) ? msg.tracks : [];
@@ -1972,8 +1997,12 @@
       if (!entry) return;
       pendingCrReqs.delete(reqId);
       if (entry.timer) clearTimeout(entry.timer);
-      if (msg.ok) entry.resolve((msg.data && typeof msg.data === 'object') ? msg.data : {});
-      else entry.reject(new Error(typeof msg.error === 'string' && msg.error ? msg.error : 'api_error'));
+      if (msg.ok) {
+        markProducerOnline();
+        entry.resolve((msg.data && typeof msg.data === 'object') ? msg.data : {});
+      } else {
+        entry.reject(new Error(typeof msg.error === 'string' && msg.error ? msg.error : 'api_error'));
+      }
     }
 
     function syncCatPills() {
@@ -2042,7 +2071,13 @@
         return;
       }
       if (cat.error) {
-        put(catListView, h('p', { class: 'rm-cat-status is-error', text: crErrorMessage(cat.error) }));
+        put(catListView, h('div', { class: 'rm-cat-status is-error' },
+          h('p', { class: 'rm-cat-err-txt', text: crErrorMessage(cat.error) }),
+          h('button', {
+            class: 'rm-cat-retry', type: 'button',
+            onclick: () => refreshCatalog(),
+          }, ICONS.refresh(), h('span', { text: T('rem.cat_refresh') })),
+        ));
         return;
       }
       if (!cat.items.length) {
@@ -2164,6 +2199,11 @@
     }
 
     async function loadCatalogSection(section) {
+      if (section !== 'search' && cat.searchTimer) {
+        clearTimeout(cat.searchTimer);
+        cat.searchTimer = null;
+      }
+      cat.detailSeq += 1;
       cat.series = null;
       cat.section = section;
       cat.error = '';
@@ -2222,6 +2262,10 @@
     async function openSeriesDetail(item) {
       const seriesId = String((item && (item.seriesId || item.id)) || '').trim();
       if (!seriesId) return;
+      if (cat.searchTimer) {
+        clearTimeout(cat.searchTimer);
+        cat.searchTimer = null;
+      }
       const seq = ++cat.detailSeq;
       cat.series = {
         id: seriesId,
@@ -2347,12 +2391,7 @@
     }
 
     function handleStateSync(msg) {
-      state.hasProducer = true;
-      if (typeof setRemoteActive === 'function') setRemoteActive(true);
-      setStatus('connected', 'rem.status_connected');
-      if (noticeEl.hidden === false && (noticeText.textContent === T('rem.notice_offline') || noticeText.textContent === T('rem.notice_disconnected'))) {
-        noticeEl.hidden = true;
-      }
+      markProducerOnline();
 
       const incomingSeq = Number.isFinite(Number(msg.lastCommandSeq)) ? Number(msg.lastCommandSeq) : 0;
       const now = performance.now();
@@ -2466,9 +2505,14 @@
       stageEl.classList.toggle('is-fullscreen', isFs);
       document.body.classList.toggle('rm-fs-lock', rtc.pseudoFs);
       fsBtn.replaceChildren(isFs ? fsExitIco : fsEnterIco);
+      stageFsBtn.replaceChildren(isFs ? stageFsExitIco : stageFsEnterIco);
+      stageFsBtn.classList.toggle('on', isFs);
+      stageFsBtn.setAttribute('aria-pressed', String(isFs));
       const fsLabel = T(isFs ? 'rem.stream_exit_fullscreen' : 'rem.stream_fullscreen');
       fsBtn.setAttribute('aria-label', fsLabel);
       fsBtn.title = fsLabel;
+      stageFsBtn.setAttribute('aria-label', fsLabel);
+      stageFsBtn.title = fsLabel;
     }
 
     function lockLandscape() {
@@ -2502,15 +2546,18 @@
         stageEl.requestFullscreen().then(() => {
           lockLandscape();
           syncVideoUi();
+          revealHud(false);
         }).catch(() => {
           rtc.pseudoFs = true;
           lockLandscape();
           syncVideoUi();
+          revealHud(false);
         });
       } else {
         rtc.pseudoFs = true;
         lockLandscape();
         syncVideoUi();
+        revealHud(false);
       }
     }
 
@@ -2721,6 +2768,7 @@
 
     function handleWelcome(msg) {
       if (typeof msg.controllerId === 'string') rtc.controllerId = msg.controllerId;
+      if (msg.producerConnected === true) markProducerOnline();
       const meta = (msg.streamMeta && typeof msg.streamMeta === 'object') ? msg.streamMeta : {};
       rtc.streaming = Boolean(msg.streaming);
       rtc.width = Number(meta.width) || 0;
@@ -2841,6 +2889,7 @@
           state.hasProducer = false;
           state.playing = false;
           state.hasSkipButton = false;
+          rejectAllCrReqs('producer_offline');
           rtc.streaming = false;
           rtc.userLeft = false;
           closePeerConnection(false);

@@ -638,6 +638,7 @@ class RemoteBroker:
             await ws.send_json({
                 "type": "welcome",
                 "controllerId": cid,
+                "producerConnected": has_producer,
                 "streaming": bool(rtc_snap.get("streaming")),
                 "streamMeta": _stream_meta(rtc_snap),
             })
