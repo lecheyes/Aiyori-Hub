@@ -16,7 +16,8 @@ import httpx
 from .. import config as cfgmod, platform_os
 
 NO_WINDOW = platform_os.subprocess_kwargs().get("creationflags", 0)
-INSTALL_HINT = r"aria2c não encontrado. Rode: venv\Scripts\python.exe tools\instalar_aria2.py (ou 1_Instalar.bat)"
+MISSING_CODE = "aria2_missing"
+INSTALL_HINT = "aria2c is not installed. Install it from Downloads or Settings."
 
 
 class Aria2Error(Exception):
@@ -34,7 +35,7 @@ READ_ONLY = ("aria2.tellStatus", "aria2.getFiles", "aria2.getVersion", "aria2.ge
 def find_aria2() -> Path | None:
     from .. import paths
     name = "aria2c.exe" if platform_os.is_windows() else "aria2c"
-    for candidate in (paths.bin_dir() / name, cfgmod.ROOT / "bin" / name):
+    for candidate in (paths.user_bin_dir() / name, paths.bin_dir() / name, cfgmod.ROOT / "bin" / name):
         if candidate.is_file():
             return candidate
     found = shutil.which("aria2c")

@@ -111,13 +111,104 @@ function dlCard(it, refresh) {
     h('div', { class: 'dl-acts' }, acts));
 }
 
-function aria2Panel(a) {
+function createAria2Control({ isLocal = true, idPrefix = 'aria2', initial = null, onReady = null } = {}) {
+  const statusEl = h('p', { class: 'muted', id: `${idPrefix}-status`, 'aria-live': 'polite', text: T('a.loading') });
+  const barFill = h('div', { class: 'tool-progress-fill' });
+  const bar = h('div', { class: 'tool-progress', id: `${idPrefix}-progress`, hidden: true }, barFill);
+  const installBtn = h('button', { type: 'button', class: 'btn', id: `${idPrefix}-install`, text: T('dl.aria_install'), hidden: true });
+  let pollTimer = 0;
+  let wasBusy = false;
+
+  const formatError = (s) => {
+    if (s && s.error_code === 'unsupported_platform') return T('dl.aria_unsupported');
+    return T('dl.aria_err', { err: (s && (s.error || s.error_code)) || 'error' });
+  };
+
+  const render = (s) => {
+    clearTimeout(pollTimer);
+    if (!s) return;
+    const busy = s.state === 'downloading' || s.state === 'extracting';
+    if (busy) {
+      wasBusy = true;
+      const pct = Math.max(0, Math.min(100, Math.round(Number(s.percent) || 0)));
+      statusEl.textContent = T('dl.aria_busy', { pct });
+      bar.hidden = false;
+      barFill.style.width = `${pct}%`;
+      installBtn.hidden = !isLocal;
+      installBtn.disabled = true;
+      installBtn.setAttribute('aria-busy', 'true');
+      pollTimer = setTimeout(() => { if (el.isConnected) refresh(); }, 1200);
+    } else if (s.available) {
+      const sizeText = s.bytes ? fmtSize(s.bytes) : '—';
+      statusEl.textContent = s.running ? T('dl.aria_running') : T('dl.aria_ready', { size: sizeText });
+      bar.hidden = true;
+      barFill.style.width = '0%';
+      installBtn.hidden = true;
+      installBtn.disabled = false;
+      installBtn.removeAttribute('aria-busy');
+      if (wasBusy) {
+        wasBusy = false;
+        toast(T('dl.aria_installed'), 'ok');
+        if (typeof onReady === 'function') onReady(s);
+      }
+    } else if (s.state === 'error') {
+      wasBusy = false;
+      statusEl.textContent = formatError(s);
+      bar.hidden = true;
+      barFill.style.width = '0%';
+      installBtn.hidden = !isLocal || s.supported === false;
+      installBtn.disabled = false;
+      installBtn.removeAttribute('aria-busy');
+    } else {
+      statusEl.textContent = isLocal
+        ? (s.supported === false ? T('dl.aria_unsupported') : T('dl.aria_missing_desc'))
+        : T('dl.aria_local_only');
+      bar.hidden = true;
+      barFill.style.width = '0%';
+      installBtn.hidden = !isLocal || s.supported === false;
+      installBtn.disabled = false;
+      installBtn.removeAttribute('aria-busy');
+    }
+  };
+
+  const refresh = async () => {
+    try { render(await api('/api/tools/aria2/status')); }
+    catch (e) { statusEl.textContent = e.message; }
+  };
+
+  installBtn.addEventListener('click', async () => {
+    installBtn.disabled = true;
+    installBtn.setAttribute('aria-busy', 'true');
+    try {
+      const st = await api('/api/tools/aria2/install', { method: 'POST' });
+      render(st);
+    } catch (e) {
+      toast(e.message, 'bad');
+      installBtn.disabled = false;
+      installBtn.removeAttribute('aria-busy');
+    }
+  });
+
+  const el = h('div', { class: 'tool-install', id: `${idPrefix}-box` },
+    statusEl,
+    bar,
+    isLocal ? h('div', { class: 'inline' }, installBtn) : null);
+
+  if (initial) render(initial);
+  else refresh();
+  return { el, refresh, render };
+}
+
+window.AiyoriAria2Control = createAria2Control;
+
+function aria2Panel(a, { isLocal = true, onReady = null } = {}) {
   if (!a || a.available) return null;
-  return h('div', { class: 'panel glass' }, h('h3', { text: T('dl.no_aria') }),
+  const ctrl = createAria2Control({ isLocal, idPrefix: 'dl-aria2', initial: a, onReady });
+  return h('div', { class: 'panel glass', id: 'dl-aria2-panel' },
+    h('h3', { text: T('dl.no_aria') }),
     h('p', { text: T('dl.no_aria_d') }),
-    h('p', { class: 'muted', text: T('dl.no_aria_how') }),
-    h('code', { class: 'cmd', text: 'venv\\Scripts\\python.exe tools\\instalar_aria2.py' }),
-    h('p', { class: 'muted', text: T('dl.no_aria_alt') }));
+    ctrl.el,
+    h('small', { class: 'muted', text: T('dl.no_aria_alt') }));
 }
 
 const DL_TABS = [
@@ -171,8 +262,10 @@ async function viewDownloads(view) {
   const list = h('div', { class: 'dls' });
   const cards = new Map();   // id → { el, sig }
   let aria2Shown = null;
+  let isLocalClient = true;
   let activeTab = 'all';
   let lastItems = [];
+  api('/api/config').then((c) => { isLocalClient = !(c && c.is_local === false); }).catch(() => {});
 
   const renderList = () => {
     const tabDef = DL_TABS.find((t) => t[0] === activeTab) || DL_TABS[0];
@@ -210,7 +303,10 @@ async function viewDownloads(view) {
   const refresh = async () => {
     const d = await refreshDlBadge();
     if (!d) return;
-    if (aria2Shown !== d.aria2.available) { aria2Shown = d.aria2.available; put(head, aria2Panel(d.aria2)); }
+    if (aria2Shown !== d.aria2.available) {
+      aria2Shown = d.aria2.available;
+      put(head, aria2Panel(d.aria2, { isLocal: isLocalClient, onReady: () => refresh() }));
+    }
     lastItems = d.items || [];
     renderList();
   };
@@ -887,6 +983,7 @@ function downloadsSettings(cfg, st) {
     audioPrefOpts.map(([v, text]) => h('option', { value: v, text })));
   audioPref.value = cfg.audio_preference || 'any';
   const a = (st.downloaders || []).find((x) => x.id === 'aria2') || {};
+  const aria2Ctrl = createAria2Control({ isLocal: !!cfg.is_local, idPrefix: 'cfg-aria2', initial: a });
   const el = h('div', { class: 'panel glass' }, h('h3', { text: T('dl.downloads') }),
     h('div', { class: 'field' }, h('label', { text: T('dl.downloads_dir') }), dir,
       h('small', { text: T('dl.dir_help') })),
@@ -899,9 +996,9 @@ function downloadsSettings(cfg, st) {
     h('small', { class: 'muted', text: T('dl.auto_next_d') }),
     h('div', { class: 'field' }, h('label', { text: T('dl.auto_next_limit') }), bwLimit,
       h('small', { text: T('dl.auto_next_limit_d') })),
-    h('div', { class: `status ${a.available ? 'ok' : 'off'}` }, h('span', { class: 'dot' }),
-      h('span', { text: a.available ? (a.running ? T('dl.aria_running') : T('dl.aria_found')) : T('dl.aria_missing') })),
-    a.available ? null : h('small', { class: 'muted', text: a.hint }),
+    h('hr', { class: 'tts-sep' }),
+    h('strong', { text: T('dl.aria_title') }),
+    aria2Ctrl.el,
     h('p', { class: 'muted', text: T('dl.search_providers', { list: st.providers.length ? st.providers.map((p) => catName(p)).join(', ') : T('dl.none') }) },
       h('a', { href: '#/providers', text: T('dl.manage') })));
   return {

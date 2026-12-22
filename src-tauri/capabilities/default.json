@@ -1,10 +1,18 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Minimal permissions for Aiyori Hub main window",
+  "description": "Minimal permissions for Aiyori Hub main window (local and loopback only)",
   "windows": ["main"],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:*",
+      "http://localhost:*"
+    ]
+  },
   "permissions": [
     "core:default",
-    "updater:default"
+    "updater:default",
+    "allow-check-app-update",
+    "allow-install-app-update"
   ]
 }

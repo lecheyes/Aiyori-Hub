@@ -75,6 +75,7 @@ HIDDEN_IMPORTS: list[str] = [
     "hub.media",
     "hub.tts",
     "hub.tts_voices",
+    "hub.downloaders.aria2_installer",
     "hub.providers.registry",
     "hub.providers.drivers",
     "hub.providers.matcher",

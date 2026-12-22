@@ -1730,7 +1730,9 @@ class TestAria2AndPipeline(unittest.TestCase):
         if not st["aria2"]["available"]:
             r = c.post("/api/downloads", json={"uri": f"magnet:?xt=urn:btih:{HASH_A}"})
             self.assertEqual(r.status_code, 503)
-            self.assertIn("instalar_aria2", r.json()["detail"])
+            self.assertIn("aria2c", r.json()["detail"].lower())
+            self.assertNotIn("instalar_aria2", r.json()["detail"])
+            self.assertNotIn("1_Instalar", r.json()["detail"])
 
     def test_catalog_and_import_routes(self):
         import hub.providers.registry as regmod
@@ -4227,7 +4229,7 @@ class TestV100Maintenance(unittest.TestCase):
         z = zipfile.ZipFile(io.BytesIO(r.content))
         self.assertEqual(set(z.namelist()), {"hub.db", "config.json", "metadata.json"})
         meta = json.loads(z.read("metadata.json"))
-        self.assertEqual((meta["app"], meta["version"], meta["includes_keys"]), ("aiyori-hub", "2.0.1", False))
+        self.assertEqual((meta["app"], meta["version"], meta["includes_keys"]), ("aiyori-hub", "2.1.0", False))
         for secret in ("SECRET-TOK", "SECRET-KEY", "SECRET-SUB"):
             self.assertNotIn(secret, z.read("config.json").decode())
         full = zipfile.ZipFile(io.BytesIO(c.get("/api/backup/export", params={"include_keys": 1}).content))
@@ -4241,6 +4243,20 @@ class TestV100Maintenance(unittest.TestCase):
         cfg = json.loads((self.data / "config.json").read_text(encoding="utf-8"))
         self.assertEqual(cfg["llm"]["keys"]["gemini"], "SECRET-KEY", "backup sem chaves não apaga as locais")
         self.assertFalse(cfg["lan_enabled"])
+        # Roundtrip COM chaves: limpa chave local e restaura o backup exportado com include_keys=1
+        c.post("/api/config", json={"llm": {"provider": "gemini", "clear_api_key": True}})
+        cfg_cleared = json.loads((self.data / "config.json").read_text(encoding="utf-8"))
+        self.assertFalse((cfg_cleared.get("llm", {}).get("keys") or {}).get("gemini"))
+        full_raw = c.get("/api/backup/export", params={"include_keys": 1})
+        # Re-salva chave e re-exporta para validar restauração real de include_keys=1
+        c.post("/api/config", json={"llm": {"provider": "gemini", "api_key": "RESTORED-KEY"}})
+        full_with_key = c.get("/api/backup/export", params={"include_keys": 1}).content
+        c.post("/api/config", json={"llm": {"provider": "gemini", "clear_api_key": True}})
+        res_full = c.post("/api/backup/restore", content=full_with_key, headers={"content-type": "application/zip"})
+        self.assertEqual(res_full.status_code, 200, res_full.text)
+        cfg_restored = json.loads((self.data / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(cfg_restored["llm"]["keys"]["gemini"], "RESTORED-KEY")
+        self.assertEqual(full_raw.status_code, 200)
 
     def test_restore_rejects_unsafe_or_corrupt_backups(self):
         c = self.client(self.app())
@@ -4334,14 +4350,14 @@ class TestV100Maintenance(unittest.TestCase):
                 return c, c.get("/api/update/check").json()
 
         c, r = check(handler_for("v2.2.0"))
-        self.assertEqual((r["available"], r["latest"], r["current"]), (True, "2.2.0", "2.0.1"))
+        self.assertEqual((r["available"], r["latest"], r["current"]), (True, "2.2.0", "2.1.0"))
         self.assertTrue(r["url"].startswith("https://github.com/"))
         n = len(seen)
         with mock.patch.object(cfgmod, "GITHUB_REPO", "owner/repo"):
             c.get("/api/update/check")
         self.assertEqual(len(seen), n, "cache de 6 h: segunda chamada não vai à rede")
         self.assertTrue(seen[0].startswith("https://api.github.com/repos/owner/repo/releases/latest"))
-        self.assertFalse(check(handler_for("v2.0.1"))[1]["available"])
+        self.assertFalse(check(handler_for("v2.1.0"))[1]["available"])
         self.assertFalse(check(handler_for("v1.9.0"))[1]["available"])
         self.assertFalse(check(handler_for("v9.0.0", url="https://evil.example/x"))[1]["available"])
         self.assertFalse(check(handler_for("v9.0.0", status=500))[1]["available"])
@@ -6501,6 +6517,131 @@ class TestPreReleasePackage(unittest.TestCase):
                 self.assertEqual(rc.status_code, 200)
                 self.assertEqual(rc.json()["removed"], 1)
                 self.assertFalse(ep_file.exists())
+        finally:
+            if old is None:
+                os.environ.pop("AIYORI_HUB_DATA", None)
+            else:
+                os.environ["AIYORI_HUB_DATA"] = old
+
+
+class TestAria2Installer(unittest.TestCase):
+    """Instalador 1-clique do aria2c: validação anti-Zip-Slip, PE magic, URL allowlist e rotas API."""
+
+    @staticmethod
+    def _make_zip(entries: dict[str, bytes], *, symlink_name: str | None = None) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, payload in entries.items():
+                info = zipfile.ZipInfo(name)
+                if symlink_name and name == symlink_name:
+                    info.external_attr = (0o120777 << 16)
+                z.writestr(info, payload)
+        return buf.getvalue()
+
+    def test_safe_extract_rejects_zip_slip_symlink_and_invalid_binary(self):
+        from hub.downloaders.aria2_installer import Aria2InstallError, safe_extract_aria2_exe
+
+        pe_bytes = b"MZ" + b"\x00" * 128
+        for bad_name in ("../evil.exe", "foo/../../aria2c.exe", "/aria2c.exe", r"C:\aria2c.exe"):
+            raw = self._make_zip({bad_name: pe_bytes})
+            with self.assertRaises(Aria2InstallError) as ctx:
+                safe_extract_aria2_exe(raw)
+            self.assertEqual(ctx.exception.code, "zip_slip", bad_name)
+
+        sym_raw = self._make_zip({"aria2-1.37/aria2c.exe": pe_bytes}, symlink_name="aria2-1.37/aria2c.exe")
+        with self.assertRaises(Aria2InstallError) as ctx:
+            safe_extract_aria2_exe(sym_raw)
+        self.assertEqual(ctx.exception.code, "zip_slip")
+
+        non_pe = self._make_zip({"aria2-1.37/aria2c.exe": b"not a windows executable"})
+        with self.assertRaises(Aria2InstallError) as ctx:
+            safe_extract_aria2_exe(non_pe)
+        self.assertEqual(ctx.exception.code, "invalid_binary")
+
+        self.assertEqual(safe_extract_aria2_exe(self._make_zip({"aria2-1.37/aria2c.exe": pe_bytes})), pe_bytes)
+
+    def test_installer_api_flow_unexpected_url_platform_and_lan_guard(self):
+        from fastapi.testclient import TestClient
+        from hub.downloaders.aria2_installer import Aria2Installer
+        from hub.server import create_app
+
+        dest = TMP / f"aria2-inst-{uuid.uuid4().hex[:6]}"
+        pe_bytes = b"MZ" + b"A" * 256
+        zip_bytes = self._make_zip({"aria2-1.37.0-win-64bit-build1/aria2c.exe": pe_bytes})
+
+        def make_transport(download_url: str) -> httpx.MockTransport:
+            def handler(request: httpx.Request) -> httpx.Response:
+                if "api.github.com" in str(request.url):
+                    return httpx.Response(200, json={
+                        "assets": [{
+                            "name": "aria2-1.37.0-win-64bit-build1.zip",
+                            "browser_download_url": download_url,
+                        }],
+                    })
+                return httpx.Response(200, content=zip_bytes, headers={"Content-Length": str(len(zip_bytes))})
+            return httpx.MockTransport(handler)
+
+        # URL inesperada é bloqueada
+        bad_inst = Aria2Installer(
+            dest_dir=dest,
+            transport=make_transport("https://evil.example/aria2c.zip"),
+            find_fn=lambda: None,
+        )
+        with mock.patch("hub.platform_os.is_windows", return_value=True):
+            bad_inst.start_install()
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                st = bad_inst.status()
+                if st["state"] == "error":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(st["state"], "error")
+            self.assertEqual(st["error_code"], "unexpected_url")
+
+        # Plataforma não-Windows retorna erro estruturado
+        non_win = Aria2Installer(dest_dir=dest, find_fn=lambda: None)
+        with mock.patch("hub.platform_os.is_windows", return_value=False):
+            st_nw = non_win.start_install()
+            self.assertEqual(st_nw["state"], "error")
+            self.assertEqual(st_nw["error_code"], "unsupported_platform")
+
+        # Fluxo completo via FastAPI + detecção imediata sem reinício
+        def find_in_dest():
+            cand = dest / "aria2c.exe"
+            return cand if cand.is_file() else None
+
+        good_inst = Aria2Installer(
+            dest_dir=dest,
+            transport=make_transport("https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip"),
+            find_fn=find_in_dest,
+        )
+        data_dir = TMP / f"aria2-api-{uuid.uuid4().hex[:6]}"
+        old = os.environ.get("AIYORI_HUB_DATA")
+        os.environ["AIYORI_HUB_DATA"] = str(data_dir)
+        try:
+            with mock.patch("hub.platform_os.is_windows", return_value=True):
+                app = create_app(aria2_installer=good_inst)
+                with TestClient(app) as c:
+                    st0 = c.get("/api/tools/aria2/status").json()
+                    self.assertFalse(st0["available"])
+                    self.assertEqual(st0["code"], "aria2_missing")
+                    self.assertEqual(c.post("/api/tools/aria2/install").status_code, 200)
+                    deadline = time.monotonic() + 5.0
+                    st_final = {}
+                    while time.monotonic() < deadline:
+                        st_final = c.get("/api/tools/aria2/status").json()
+                        if st_final["state"] == "ready":
+                            break
+                        time.sleep(0.05)
+                    self.assertTrue(st_final["available"])
+                    self.assertTrue(st_final["managed"])
+                    self.assertEqual(st_final["state"], "ready")
+                    self.assertEqual(st_final["bytes"], len(pe_bytes))
+
+                # Cliente LAN recebe 403 em /api/tools/aria2/install
+                lan_app = create_app(aria2_installer=good_inst)
+                with TestClient(lan_app, client=("192.168.1.50", 54321)) as lc:
+                    self.assertEqual(lc.post("/api/tools/aria2/install").status_code, 403)
         finally:
             if old is None:
                 os.environ.pop("AIYORI_HUB_DATA", None)

@@ -50,7 +50,13 @@ ALLOWED_CR_OPS = frozenset({
     "search",
     "series_seasons",
     "season_episodes",
+    "browse",
+    "categories",
 })
+ALLOWED_CR_BROWSE_SORTS = frozenset({"popular", "new", "simulcast"})
+MAX_CR_BROWSE_START = 2000
+MAX_CR_BROWSE_N = 24
+_CR_CATEGORY_RE = re.compile(r"^[a-z0-9][a-z0-9 -]{0,31}$")
 MAX_CR_REQ_ID_LEN = 64
 MAX_CR_PARAMS_BYTES = 4096
 MAX_CR_RESPONSE_BYTES = 256 * 1024
@@ -324,6 +330,37 @@ def _normalize_rtc_control(msg: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def _strict_int(value: Any, lo: int, hi: int) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if lo <= value <= hi else None
+
+
+def _sanitize_cr_params(op: str, params: dict[str, Any]) -> dict[str, Any] | None:
+    """Reconstrói params dos ops de catálogo navegável a partir de chaves permitidas."""
+    if op == "categories":
+        return {}
+    if op != "browse":
+        return params
+    allowed_keys = {"sort", "category", "start", "n"}
+    if set(params) - allowed_keys:
+        return None
+    sort = params.get("sort", "popular")
+    if not isinstance(sort, str) or sort not in ALLOWED_CR_BROWSE_SORTS:
+        return None
+    start = _strict_int(params.get("start", 0), 0, MAX_CR_BROWSE_START)
+    n = _strict_int(params.get("n", MAX_CR_BROWSE_N), 1, MAX_CR_BROWSE_N)
+    if start is None or n is None:
+        return None
+    clean: dict[str, Any] = {"sort": sort, "start": start, "n": n}
+    category = params.get("category", "")
+    if category not in ("", None):
+        if not isinstance(category, str) or not _CR_CATEGORY_RE.match(category):
+            return None
+        clean["category"] = category
+    return clean
+
+
 def _normalize_cr_request(msg: dict[str, Any], cid: str) -> dict[str, Any] | None:
     if not cid:
         return None
@@ -343,6 +380,9 @@ def _normalize_cr_request(msg: dict[str, Any], cid: str) -> dict[str, Any] | Non
     except (TypeError, ValueError):
         return None
     if len(encoded) > MAX_CR_PARAMS_BYTES:
+        return None
+    params = _sanitize_cr_params(op, params)
+    if params is None:
         return None
     return {
         "type": "cr_request",

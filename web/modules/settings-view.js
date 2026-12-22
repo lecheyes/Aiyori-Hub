@@ -6,6 +6,136 @@
   const SET_TAB_LS = 'aiyori-hub-settab';
   const isHexColor = (v) => /^#[0-9a-fA-F]{6}$/.test(v || '');
 
+  const MANUAL_RELEASES_URL = 'https://github.com/lecheyes/Aiyori-Hub/releases/latest';
+  const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1', 'tauri.localhost']);
+
+  function isLoopbackHost(loc) {
+    if (!loc) return false;
+    if (loc.protocol === 'tauri:') return true;
+    return LOOPBACK_HOSTS.has(String(loc.hostname || '').toLowerCase());
+  }
+
+  function getTauriInvoke(win = window) {
+    if (!win) return null;
+    if (win.__TAURI__ && win.__TAURI__.core && typeof win.__TAURI__.core.invoke === 'function') {
+      return win.__TAURI__.core.invoke;
+    }
+    if (win.__TAURI_INTERNALS__ && typeof win.__TAURI_INTERNALS__.invoke === 'function') {
+      return win.__TAURI_INTERNALS__.invoke;
+    }
+    return null;
+  }
+
+  function isTauriDesktop(win = window) {
+    return Boolean(getTauriInvoke(win) && isLoopbackHost(win && win.location));
+  }
+
+  async function listenTauriEvent(eventName, handler, win = window) {
+    if (win && win.__TAURI__ && win.__TAURI__.event && typeof win.__TAURI__.event.listen === 'function') {
+      return win.__TAURI__.event.listen(eventName, handler);
+    }
+    const internals = win && win.__TAURI_INTERNALS__;
+    if (!internals || typeof internals.invoke !== 'function' || typeof internals.transformCallback !== 'function') {
+      return () => {};
+    }
+    const cbId = internals.transformCallback(handler);
+    const eventId = await internals.invoke('plugin:event|listen', {
+      event: eventName,
+      target: { kind: 'Any' },
+      handler: cbId,
+    });
+    return async () => {
+      try {
+        await internals.invoke('plugin:event|unlisten', { event: eventName, eventId });
+      } finally {
+        if (typeof internals.unregisterCallback === 'function') internals.unregisterCallback(cbId);
+      }
+    };
+  }
+
+  async function mountUpdateControl(updSlot, { fetchApi = api, win = window, linkFn = extLink } = {}) {
+    const tauriMode = isTauriDesktop(win);
+    const invoke = tauriMode ? getTauriInvoke(win) : null;
+    const [ghInfo, tauriInfo] = await Promise.all([
+      fetchApi('/api/update/check').catch(() => null),
+      invoke ? invoke('check_app_update').catch(() => null) : Promise.resolve(null),
+    ]);
+
+    if (tauriMode && tauriInfo && tauriInfo.available && tauriInfo.version) {
+      const ver = String(tauriInfo.version).replace(/^v/, '');
+      const manualUrl = (ghInfo && ghInfo.url) || tauriInfo.url || MANUAL_RELEASES_URL;
+      const btn = h('button', {
+        type: 'button',
+        class: 'upd-badge upd-btn',
+        id: 'upd-auto-btn',
+        text: T('upd.action', { v: ver }),
+      });
+      const barFill = h('div', { class: 'upd-progress-fill' });
+      const bar = h('div', { class: 'upd-progress', id: 'upd-progress', hidden: true }, barFill);
+      const errRow = h('div', { class: 'upd-err-row', id: 'upd-err-row', role: 'alert', hidden: true });
+      let busy = false;
+
+      btn.addEventListener('click', async () => {
+        if (busy) return;
+        busy = true;
+        btn.disabled = true;
+        btn.setAttribute('aria-busy', 'true');
+        btn.textContent = T('upd.downloading_init');
+        bar.hidden = false;
+        barFill.style.width = '0%';
+        errRow.hidden = true;
+        put(errRow);
+
+        let unlisten = () => {};
+        try {
+          unlisten = await listenTauriEvent('aiyori-update-progress', (ev) => {
+            const payload = (ev && ev.payload) ? ev.payload : ev;
+            if (!payload || typeof payload !== 'object') return;
+            if (payload.stage === 'downloading') {
+              if (typeof payload.percent === 'number' && Number.isFinite(payload.percent)) {
+                const p = Math.max(0, Math.min(100, Math.round(payload.percent)));
+                btn.textContent = T('upd.downloading', { p });
+                barFill.style.width = `${p}%`;
+              } else {
+                btn.textContent = T('upd.downloading_init');
+              }
+            } else if (payload.stage === 'verifying') {
+              btn.textContent = T('upd.verifying');
+              barFill.style.width = '100%';
+            } else if (payload.stage === 'installing') {
+              btn.textContent = T('upd.installing');
+              barFill.style.width = '100%';
+            }
+          }, win).catch(() => () => {});
+
+          await invoke('install_app_update');
+        } catch (err) {
+          busy = false;
+          btn.disabled = false;
+          btn.removeAttribute('aria-busy');
+          btn.textContent = T('upd.action', { v: ver });
+          bar.hidden = true;
+          barFill.style.width = '0%';
+          const msg = (err && typeof err === 'object' && err.message) ? err.message : String(err || '');
+          const manualNode = typeof linkFn === 'function'
+            ? linkFn(manualUrl, T('upd.manual_link'), 'upd-manual-link')
+            : h('a', { href: manualUrl, target: '_blank', rel: 'noopener noreferrer', class: 'upd-manual-link', text: T('upd.manual_link') });
+          put(errRow, h('span', { text: T('upd.error', { msg }) }), manualNode);
+          errRow.hidden = false;
+        } finally {
+          try { await unlisten(); } catch { /* ignora falha ao remover listener */ }
+        }
+      });
+
+      put(updSlot, btn, bar, errRow);
+      return;
+    }
+
+    if (ghInfo && ghInfo.available && typeof linkFn === 'function') {
+      put(updSlot, linkFn(ghInfo.url, `${T('upd.available', { v: ghInfo.latest })} · ${T('upd.get')}`, 'upd-badge'));
+    }
+  }
+
   const diagSvgIcon = () => {
     const s = svgIcon([
       ['path', { d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z' }],
@@ -861,19 +991,60 @@
     const keys = h('input', { type: 'checkbox', id: 'bk-keys' });
     const exp = h('a', { class: 'btn', id: 'bk-export', href: '/api/backup/export', download: '', text: T('bk.export') });
     keys.addEventListener('change', () => exp.setAttribute('href', `/api/backup/export${keys.checked ? '?include_keys=1' : ''}`));
+    let exportBusy = false;
+    exp.addEventListener('click', async (e) => {
+      e.preventDefault();
+      if (exportBusy) return;
+      exportBusy = true;
+      exp.classList.add('is-busy');
+      exp.setAttribute('aria-busy', 'true');
+      exp.textContent = T('bk.exporting');
+      try {
+        const href = exp.getAttribute('href') || '/api/backup/export';
+        const r = await fetch(href, { method: 'GET', cache: 'no-store' });
+        if (!r.ok) {
+          const d = await r.json().catch(() => null);
+          throw new Error((d && d.detail) || `HTTP ${r.status}`);
+        }
+        const disp = r.headers.get('Content-Disposition') || '';
+        const m = /filename="?([^";\r\n]+)"?/i.exec(disp);
+        const filename = (m && m[1]) || 'aiyori-hub-backup.zip';
+        const blob = await r.blob();
+        const url = URL.createObjectURL(blob);
+        const dlLink = h('a', { href: url, download: filename, hidden: true });
+        document.body.append(dlLink);
+        dlLink.click();
+        dlLink.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        toast(T('bk.exported'), 'ok');
+      } catch (err) {
+        toast(err.message, 'bad');
+      } finally {
+        exportBusy = false;
+        exp.classList.remove('is-busy');
+        exp.removeAttribute('aria-busy');
+        exp.textContent = T('bk.export');
+      }
+    });
     const file = h('input', { type: 'file', id: 'bk-file', class: 'bk-file', accept: '.zip,application/zip' });
     const restore = h('button', { class: 'btn', type: 'button', id: 'bk-restore', text: T('bk.restore'), onclick: () => file.click() });
     file.addEventListener('change', async () => {
       const f = file.files[0];
       file.value = '';
       if (!f || !window.confirm(T('bk.restore_confirm'))) return;
+      restore.disabled = true;
+      restore.setAttribute('aria-busy', 'true');
       try {
         const r = await fetch('/api/backup/restore', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: f });
         const d = await r.json().catch(() => null);
         if (!r.ok) throw new Error((d && d.detail) || `HTTP ${r.status}`);
         toast(T('bk.restored', { name: d.safety_backup }), 'ok');
         setTimeout(() => location.reload(), 1600);
-      } catch (e) { toast(e.message, 'bad'); }
+      } catch (e) {
+        toast(e.message, 'bad');
+        restore.disabled = false;
+        restore.removeAttribute('aria-busy');
+      }
     });
     const rows = h('div', { class: 'st-rows', id: 'st-rows' });
     const watchedSummary = h('div', { class: 'st-row', id: 'st-watched-row' });
@@ -950,9 +1121,7 @@
     });
 
     const upd = h('div', { class: 'upd-slot', id: 'upd-slot' });
-    api('/api/update/check').then((u) => {
-      if (u && u.available && typeof extLink === 'function') put(upd, extLink(u.url, `${T('upd.available', { v: u.latest })} · ${T('upd.get')}`, 'upd-badge'));
-    }).catch(() => {});
+    mountUpdateControl(upd);
     refresh();
     return h('div', { class: 'panel glass', id: 'data-panel' }, h('h3', { text: T('bk.title') }),
       h('p', { class: 'muted', text: T('bk.desc') }),
@@ -975,6 +1144,7 @@
   window.AiyoriSettings = {
     view: viewSettings, dataPanel, engineSettings, settingsTabs, accentCustomPicker, isHexColor,
     uiLanguagePanel, mobileSettings, subtitleSettings, ttsSettings, extPlayerSettings, discordSettings, videoSettings,
+    isTauriDesktop, mountUpdateControl,
   };
   Object.assign(window, {
     viewSettings, dataPanel, engineSettings, settingsTabs, accentCustomPicker, isHexColor,
