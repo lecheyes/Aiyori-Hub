@@ -274,7 +274,7 @@ test('módulos em web/modules/, precache SW r4 e botão de diagnóstico i18n', (
   const html = fs.readFileSync(path.join(WEB_DIR, 'index.html'), 'utf8');
   const settingsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'settings-view.js'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r16'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r19'/);
   assert.match(swSrc, /const\s+OFF\s*=\s*'aiyori-offline-v1'/);
 
   const moduleFiles = listJsFiles(path.join(WEB_DIR, 'modules')).map((f) => `/modules/${f}`);
@@ -348,6 +348,11 @@ test('remote-view.js: rota #/remote, protocolo WS dinâmico, anti-elástico, Wak
   assert.match(remoteSrc, /sync_srs/);
   assert.match(remoteSrc, /srsSync/);
   assert.match(remoteSrc, /provider_fallback/);
+  assert.match(remoteSrc, /producerConnected/);
+  assert.match(remoteSrc, /function markProducerOnline\(/);
+  assert.match(remoteSrc, /stageFsBtn/);
+  assert.match(remoteSrc, /rm-stream-actions/);
+  assert.match(remoteSrc, /rm-stream-scroll/);
   assert.equal(/spoilerHintEl|spoilerOverride|rm-spoiler-hint/.test(remoteSrc), false, 'dica e override manual de spoiler devem estar removidos');
   assert.match(remoteSrc, /swapEmphasis/);
   assert.match(remoteSrc, /function seekPrevCue\(/);
@@ -401,6 +406,9 @@ test('remote-view.js: rota #/remote, protocolo WS dinâmico, anti-elástico, Wak
   assert.equal(/#[0-9a-fA-F]{3,8}\b|rgba?\((?!var\()|hsla?\(/.test(rmCss), false, 'bloco .rm-* não deve conter cores literais');
   assert.match(rmCss, /\.rm-stage\.is-video\.hud-hidden\s+\.rm-hud-top\s*\{[^}]*transform:\s*translateY\(-100%\)[^}]*pointer-events:\s*none/);
   assert.match(rmCss, /\.rm-stream-bar\s*\{[^}]*flex-wrap:\s*nowrap/);
+  assert.match(rmCss, /\.rm-stream-actions\s*\{/);
+  assert.match(rmCss, /\.rm-cat-search\s+input\.rm-cat-input\s*\{/);
+  assert.equal(/\.rm-cat-grid\s*\{[^}]*repeat\(2/.test(rmCss), false, '.rm-cat-grid não deve usar 2 colunas em card estreito');
   assert.match(rmCss, /\.rm-fs-btn\s*\{[^}]*white-space:\s*nowrap/);
   assert.match(rmCss, /\.rm-fs-skip\s*\{[^}]*white-space:\s*nowrap/);
   assert.match(rmCss, /\.rm-fs-seek-row\s*\{[^}]*width:\s*100%/);
@@ -450,4 +458,7 @@ test('remote-view.js: rota #/remote, protocolo WS dinâmico, anti-elástico, Wak
     }
     assert.equal(src.includes('"rem.sub_reveal_hint":'), false, `chave órfã rem.sub_reveal_hint em web/lang/${code}.js`);
   }
+
+  assert.match(remoteSrc, /async function loadCatalogSection\(section\)\s*\{[\s\S]*?cat\.searchTimer[\s\S]*?cat\.detailSeq\s*\+=\s*1;/);
+  assert.match(remoteSrc, /async function openSeriesDetail\(item\)\s*\{[\s\S]*?cat\.searchTimer[\s\S]*?const seq = \+\+cat\.detailSeq;/);
 });

@@ -1,8 +1,23 @@
 # Changelog
 
-Todas as alterações relevantes do **Aiyori Hub** são documentadas neste arquivo.
+All notable changes to **Aiyori Hub** are documented in this file.
 
-O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o projeto adota [Semantic Versioning](https://semver.org/lang/pt-BR/).
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [2.0.1] - 2026-12-22
+
+### Added
+- English open-source documentation (`README.md`, preserving `README.pt-BR.md`), `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, GitHub issue/PR templates, and clean UI screenshots in `docs/screenshots/`.
+- Repository `LICENSE` (MIT) aligned with the public release tree.
+
+### Changed
+- Service Worker updated to `1.0.0-r19` (offline cache store `aiyori-offline-v1` preserved).
+
+### Fixed
+- Hardened the remote controller `producerConnected` handshake on `/ws/remote` for reliable reconnects.
+- Fixed portrait mobile fullscreen layout wrapping and sizing in `web/styles.css`.
+- Fixed catalog search race condition, refined card layout, and removed duplicate native WebKit search-cancel buttons.
+- Improved stress-test stability in `tests/test_remote.py` and `tests/test_web_sanity.mjs`.
 
 ## [2.0.0] - 2026-12-20
 

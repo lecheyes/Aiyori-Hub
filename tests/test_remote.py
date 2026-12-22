@@ -98,12 +98,24 @@ def test_controller_handshake_lan_pairing(remote_env) -> None:
             welcome = ws.receive_json()
             assert welcome["type"] == "welcome"
             assert isinstance(welcome["controllerId"], str) and len(welcome["controllerId"]) >= 8
+            assert welcome["producerConnected"] is False
             assert welcome["streaming"] is False
             first = ws.receive_json()
             assert first["type"] == "notice"
             assert first["code"] == "producer_offline"
             ws.send_json({"type": "ping"})
             assert ws.receive_json()["type"] == "pong"
+
+        # Com produtor conectado (mesmo antes de state_sync), welcome informa producerConnected=True
+        with client.websocket_connect(
+            "/ws/remote?role=producer",
+            headers={"origin": "chrome-extension://abcdef"},
+        ):
+            with client.websocket_connect("/ws/remote?role=controller") as ws_online:
+                w_online = ws_online.receive_json()
+                assert w_online["type"] == "welcome"
+                assert w_online["producerConnected"] is True
+                assert w_online["streaming"] is False
 
         # LAN com lan_enabled=False -> rejeitado
         lan_client = TestClient(app, client=("192.168.1.55", 51000))
