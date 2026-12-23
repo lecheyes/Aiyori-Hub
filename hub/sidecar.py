@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import signal
 import socket
 import sys
@@ -42,10 +43,15 @@ def pick_free_port(host: str = "127.0.0.1") -> int:
 
 
 def resolve_port(port: int | None, host: str = "127.0.0.1", default_port: int | None = None) -> int:
-    """Resolve a porta efetiva (``0`` seleciona porta efêmera livre; ``None`` usa config)."""
+    """Resolve a porta efetiva (``0`` seleciona porta efêmera livre; ``None`` usa env/config)."""
     if port is None:
         if default_port is not None:
             return int(default_port)
+        env_port = (os.environ.get("AIYORI_HUB_PORT") or "").strip()
+        if env_port.isdigit():
+            val = int(env_port)
+            if 1 <= val <= 65535:
+                return val
         return int(cfgmod.load_config().get("port") or cfgmod.HUB_PORT)
     value = int(port)
     if value == 0:
@@ -224,8 +230,9 @@ def run_sidecar(
 
 
 def build_parser() -> argparse.ArgumentParser:
+    default_host = (os.environ.get("AIYORI_HUB_HOST") or "").strip() or "127.0.0.1"
     ap = argparse.ArgumentParser(description="Aiyori Hub (Sidecar)")
-    ap.add_argument("--host", default="127.0.0.1", help="Endereço de bind (padrão: 127.0.0.1)")
+    ap.add_argument("--host", default=default_host, help="Endereço de bind (padrão: 127.0.0.1)")
     ap.add_argument("--port", type=int, default=None, help="Porta HTTP (0 = porta efêmera livre)")
     ap.add_argument("--parent-pid", type=int, default=None, help="PID do processo pai para watchdog")
     ap.add_argument("--log-file", default=None, help="Caminho explícito do arquivo de log")

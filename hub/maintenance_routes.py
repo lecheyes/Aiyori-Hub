@@ -13,6 +13,7 @@ from . import config as cfgmod
 from . import maintenance
 from . import media as mediamod
 from . import network as netmod
+from . import platform_os
 from .downloaders.aria2 import find_aria2
 
 
@@ -103,6 +104,8 @@ def register(
         client = request.client.host if request.client else ""
         if not netmod.is_local_client(client):
             raise HTTPException(403, "Disponível só no computador onde o Hub roda.")
+        if platform_os.is_headless():
+            raise HTTPException(400, "Ação de desktop indisponível em modo headless.")
         root = download_root(cfgmod.load_config())
         root.mkdir(parents=True, exist_ok=True)
         try:
@@ -114,6 +117,8 @@ def register(
     @app.post("/api/system/open-logs")
     async def system_open_logs(request: Request):
         require_loopback(request)
+        if platform_os.is_headless():
+            raise HTTPException(400, "Ação de desktop indisponível em modo headless.")
         logs = cfgmod.data_dir() / "logs"
         logs.mkdir(parents=True, exist_ok=True)
         try:

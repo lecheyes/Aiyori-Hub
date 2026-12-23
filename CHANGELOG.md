@@ -4,6 +4,31 @@ All notable changes to **Aiyori Hub** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] - 2026-12-23
+
+### Added
+- **Multi-OS desktop builds & headless Docker:** Linux (`.AppImage`/`.deb`) and macOS (`.dmg`/`.app.tar.gz`) Tauri v2 builds alongside Windows NSIS, plus headless Docker support (`Dockerfile`, `docker-compose.yml`, `docs/DOCKER.md`).
+- **Bidirectional AniList OAuth sync (opt-in):** Automatic progress sync at `>= 85%` watched, rewatch downgrade protection, and an offline retry queue.
+- **On-demand FFmpeg/HLS & fMP4 Mediastream:** Adaptive streaming with separated `.ass`/`.srt` subtitle tracks (no burn-in, preserving Study and Spoiler modes).
+- **Skip OP/ED & Filler/Recap badges:** Local AniSkip + MKV chapters integration (`Shift+S` shortcut) and Jikan Filler/Recap episode badges.
+- **Unified Plugins tab:** Centralized `#/plugins` and `#/movies/plugins` interface for declarative Anime indexers and Stremio addons.
+- **Open-source governance & docs:** Expanded `CONTRIBUTING.md`, `SECURITY.md`, GitHub Issue Forms, `docs/ARCHITECTURE.md`, and `docs/MIGRATION.md`.
+
+### Fixed
+- Stremio manifest ID normalization for addon resolution.
+- RSS `<description>` magnet link and file size fallback parsing.
+- ASS dialogue filter preserving styles whose names contain `op`/`ed`.
+- fMP4 pipe file descriptor cleanup on stream shutdown/cancellation.
+- Health-check payload limit adjusted for large provider feeds.
+- SSRF redirect error wrapping for consistent handling across drivers.
+- `<select>` caret alignment in Chromium-based webviews/browsers.
+
+### Upgrade Notes
+- Automatic non-destructive SQLite migration from `v2.2.x`.
+- Exporting a backup ZIP before upgrading is recommended.
+- `Aiyori Extension v2.2.0` remains compatible with `v3.0.0`.
+- See [docs/MIGRATION.md](docs/MIGRATION.md) and [docs/DOCKER.md](docs/DOCKER.md) for details.
+
 ## [2.2.1] - 2026-12-23
 
 ### Fixed

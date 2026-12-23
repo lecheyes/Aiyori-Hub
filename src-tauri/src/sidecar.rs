@@ -170,12 +170,26 @@ pub fn resolve_data_dir(repo_root: Option<&Path>) -> PathBuf {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let trimmed = home.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("AiyoriHub")
+                    .join("data");
+            }
+        }
+    }
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
             let trimmed = xdg.trim();
             if !trimmed.is_empty() {
-                return PathBuf::from(trimmed).join("AiyoriHub").join("data");
+                return PathBuf::from(trimmed).join("aiyori-hub");
             }
         }
         if let Ok(home) = std::env::var("HOME") {
@@ -184,8 +198,7 @@ pub fn resolve_data_dir(repo_root: Option<&Path>) -> PathBuf {
                 return PathBuf::from(trimmed)
                     .join(".local")
                     .join("share")
-                    .join("AiyoriHub")
-                    .join("data");
+                    .join("aiyori-hub");
             }
         }
     }

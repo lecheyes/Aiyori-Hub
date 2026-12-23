@@ -894,6 +894,15 @@ async function renderEpisodeGrid(box, m, files, fallbackRows, searchEp, watched 
   const ranges = h('div', { class: 'ep-ranges', role: 'tablist' });
 
   const watchedSet = new Set(watched || []);
+  let epFlags = {};
+  const epFlagBadges = (epNum) => {
+    const fl = epFlags[String(epNum)];
+    if (!fl) return [];
+    const out = [];
+    if (fl.filler) out.push(h('span', { class: 'ep-flag ep-flag-filler', text: T('ep.flag_filler') }));
+    if (fl.recap) out.push(h('span', { class: 'ep-flag ep-flag-recap', text: T('ep.flag_recap') }));
+    return out;
+  };
   const epState = (ep) => {
     const f = localBy.get(ep.number);
     const act = activeBy.get(ep.number);
@@ -913,12 +922,12 @@ async function renderEpisodeGrid(box, m, files, fallbackRows, searchEp, watched 
   };
   const spotCard = (ep) => {
     const { pct, state } = epState(ep);
-    return h('div', { class: 'ep-spot-card', tabindex: '0', role: 'button', 'aria-label': `${T('a.episode', { n: ep.number })}${ep.title ? `: ${ep.title}` : ''}`,
+    return h('div', { class: 'ep-spot-card', tabindex: '0', role: 'button', 'data-ep': String(ep.number), 'aria-label': `${T('a.episode', { n: ep.number })}${ep.title ? `: ${ep.title}` : ''}`,
       onclick: () => openEp(ep), onkeydown: (e) => { if (e.key === 'Enter') openEp(ep); } },
     epImage(ep),
     h('span', { class: `epc-state ${state[1]}`, text: state[0] }),
     h('div', { class: 'ep-spot-txt' },
-      h('div', { class: 'ep-spot-num' }, T('a.episode_of', { n: ep.number, total: items.length }), ep.duration ? h('span', { class: 'epc-dur', text: `${ep.duration}m` }) : null),
+      h('div', { class: 'ep-spot-num' }, T('a.episode_of', { n: ep.number, total: items.length }), ep.duration ? h('span', { class: 'epc-dur', text: `${ep.duration}m` }) : null, ...epFlagBadges(ep.number)),
       h('div', { class: 'ep-spot-title', text: ep.title || T('a.episode', { n: ep.number }) })),
     pct > 0 ? progressBar(pct, 'bar epc-bar') : null);
   };
@@ -990,7 +999,8 @@ async function renderEpisodeGrid(box, m, files, fallbackRows, searchEp, watched 
     thumb,
     h('div', { class: 'epc-main' },
       h('div', { class: 'epc-top' }, h('span', { class: 'epc-num', text: T('a.episode', { n: ep.number }) }),
-        ep.duration ? h('span', { class: 'epc-dur', text: `${ep.duration}m` }) : null),
+        ep.duration ? h('span', { class: 'epc-dur', text: `${ep.duration}m` }) : null,
+        ...epFlagBadges(ep.number)),
       h('div', { class: 'epc-title', text: ep.title || T('a.episode', { n: ep.number }) }),
       ep.summary ? h('p', { class: 'epc-sum', text: ep.summary }) : null),
     acts);
@@ -1011,6 +1021,27 @@ async function renderEpisodeGrid(box, m, files, fallbackRows, searchEp, watched 
   const loose = files.filter((f) => f.episode == null);
   put(box, spot, ranges, grid, loose.length ? [h('h3', { class: 'sec', text: T('a.other_files') }),
     h('div', { class: 'eps' }, fallbackRows.slice(files.length - loose.length))] : null);
+  // Carregamento assíncrono e isolado (somente modo Animes) de selos Filler/Recap via Jikan v4.
+  if (m && m.id && document.documentElement.dataset.appMode !== 'cinema') {
+    api(`/api/anime/${m.id}/episode-flags`, { signal: viewScope.signal }).then((r) => {
+      if (!box.isConnected || document.documentElement.dataset.appMode === 'cinema') return;
+      const flags = (r && r.flags) || {};
+      if (!Object.keys(flags).length) return;
+      epFlags = flags;
+      box.querySelectorAll('.epc[data-ep]').forEach((el) => {
+        const top = el.querySelector('.epc-top');
+        if (!top) return;
+        top.querySelectorAll('.ep-flag').forEach((n) => n.remove());
+        epFlagBadges(el.dataset.ep).forEach((b) => top.append(b));
+      });
+      box.querySelectorAll('.ep-spot-card[data-ep]').forEach((el) => {
+        const num = el.querySelector('.ep-spot-num');
+        if (!num) return;
+        num.querySelectorAll('.ep-flag').forEach((n) => n.remove());
+        epFlagBadges(el.dataset.ep).forEach((b) => num.append(b));
+      });
+    }).catch(() => {});
+  }
 }
 
 function mediaExtraSections(m, view) {
@@ -1199,14 +1230,65 @@ async function viewMedia(view, id, queryTab = 'eps') {
           h('button', { class: 'btn ghost', type: 'button', id: 'media-glossary', title: T('a.glossary_tip'),
             onclick: () => window.AiyoriStudy.openGlossary(m.id, title(m)), text: T('a.glossary_btn') }),
           h('a', { class: 'btn ghost', href: `https://anilist.co/anime/${m.id}`, target: '_blank', rel: 'noopener noreferrer', text: 'AniList ↗' })),
+        document.documentElement.dataset.appMode !== 'cinema' ? h('div', { class: 'anilist-bar', id: 'media-anilist-bar', hidden: true }) : null,
         h('p', { class: 'desc', text: plain(m.description) }))),
     h('div', { class: 'media-bar' }, mediaQuickActions(m, d.files, searchEp, pickVersion), tabs),
     panels.eps, panels.src, mediaExtraSections(m));
+  if (document.documentElement.dataset.appMode !== 'cinema') {
+    const alBar = view.querySelector('#media-anilist-bar');
+    if (alBar) loadAnilistBar(alBar, m);
+  }
   show(queryTab === 'src' ? 'src' : 'eps');
   renderEpisodeGrid(epBox, m, d.files, eps, searchEp, d.watched_episodes, epCount, pickVersion).catch((err) => {
     console.error('renderEpisodeGrid', err);
     put(epBox, d.files.length ? h('div', { class: 'eps' }, eps) : h('div', { class: 'empty glass', text: T('a.ep_load_fail') }));
   });
+}
+
+// ---------- barra AniList no detalhe de anime ----------
+async function loadAnilistBar(box, m) {
+  if (document.documentElement.dataset.appMode === 'cinema') return;
+  let d;
+  try { d = await api(`/api/anilist/entry/${m.id}`); } catch { return; }
+  if (!box.isConnected || document.documentElement.dataset.appMode === 'cinema' || !d || !d.connected) return;
+  const statuses = ['CURRENT', 'COMPLETED', 'PLANNING', 'PAUSED', 'DROPPED', 'REPEATING'];
+  const entry = d.entry || { status: 'PLANNING', progress: 0, total_episodes: m.episodes || null };
+  const total = entry.total_episodes ?? m.episodes ?? null;
+  let curProg = Number(entry.progress || 0);
+
+  const sel = h('select', { class: 'anilist-status', 'aria-label': T('al.bar_label') },
+    statuses.map((s) => h('option', { value: s, text: T(`al.status_${s}`) })));
+  sel.value = statuses.includes(entry.status) ? entry.status : 'CURRENT';
+  const progTxt = h('span', { class: 'anilist-prog-txt', text: `${curProg}${total ? ` / ${total}` : ''}` });
+  const dec = h('button', { class: 'btn ghost sm', type: 'button', text: '-', 'aria-label': '-1' });
+  const inc = h('button', { class: 'btn ghost sm', type: 'button', text: '+', 'aria-label': '+1' });
+  const saveBtn = h('button', { class: 'btn sm', type: 'button', text: T('al.save') });
+  const pendBadge = h('span', { class: 'pill anilist-pending', text: T('al.pending_badge'), hidden: !d.pending });
+
+  const refreshProg = () => {
+    progTxt.textContent = `${curProg}${total ? ` / ${total}` : ''}`;
+    dec.disabled = curProg <= 0;
+    inc.disabled = total != null && total > 0 && curProg >= total;
+  };
+  dec.addEventListener('click', () => { if (curProg > 0) { curProg -= 1; refreshProg(); } });
+  inc.addEventListener('click', () => { if (total == null || total <= 0 || curProg < total) { curProg += 1; refreshProg(); } });
+  saveBtn.addEventListener('click', async () => {
+    saveBtn.disabled = true;
+    try {
+      const r = await api(`/api/anilist/entry/${m.id}`, {
+        method: 'POST',
+        body: { status: sel.value, progress: curProg },
+      });
+      pendBadge.hidden = !r.pending;
+      if (r.token_expired) toast(T('al.toast_expired', { ep: curProg }), 'bad');
+      else if (r.queued) toast(T('al.toast_queued', { ep: curProg }), '');
+      else toast(T('al.saved'), 'ok');
+    } catch (err) { toast(err.message, 'bad'); }
+    finally { saveBtn.disabled = false; }
+  });
+  refreshProg();
+  put(box, h('span', { class: 'pill pill-soft', text: 'AniList' }), sel, dec, progTxt, inc, saveBtn, pendBadge);
+  box.hidden = false;
 }
 
 // ---------- caderno ----------
@@ -1365,7 +1447,7 @@ function visibleInterval(fn, ms) {
 // ---------- roteador ----------
 function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 
-const MORE_PAGES = new Set(['calendar', 'discover', 'lists', 'providers', 'settings', 'offline', 'remote']);
+const MORE_PAGES = new Set(['calendar', 'discover', 'lists', 'plugins', 'providers', 'settings', 'offline', 'remote']);
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /** Entrada escalonada (só transform/opacity) dos cards de um contêiner.
@@ -1414,7 +1496,7 @@ function setTopLoading(on) {
 /** Único ponto que liga/desliga o Modo Cinema: só existe em `#/movies*`. */
 function syncAppMode() {
   // Downloads/Configurações abertos a partir do Cinema ficam no Cinema (rota espelho, preserva ?tab=…)
-  if (document.documentElement.dataset.appMode === 'cinema' && /^#\/(downloads|settings)($|\?)/.test(location.hash)) {
+  if (document.documentElement.dataset.appMode === 'cinema' && /^#\/(downloads|settings|plugins)($|\?)/.test(location.hash)) {
     history.replaceState(null, '', `#/movies/${location.hash.slice(2)}`);
   }
   const isCinema = /^#\/movies($|[/?])/.test(location.hash);
@@ -1655,7 +1737,7 @@ async function route() {
 
   if (page !== 'discover') discoverLiveSearch = null;
   const cinemaNavKey = isCinema && page === 'movies'
-    ? (['library', 'discover', 'addons'].includes(arg) ? `movies-${arg}` : (queryParams.get('type') === 'movie' ? 'movies-movie' : (queryParams.get('type') === 'tv' ? 'movies-tv' : 'movies-home')))
+    ? (['library', 'discover', 'addons', 'plugins'].includes(arg) ? `movies-${arg}` : (queryParams.get('type') === 'movie' ? 'movies-movie' : (queryParams.get('type') === 'tv' ? 'movies-tv' : 'movies-home')))
     : (isCinema && page === 'notebook' ? 'movies-notebook' : page);
   document.querySelectorAll('nav a[data-nav], .bottom-nav [data-nav]').forEach((a) => {
     const on = a.dataset.nav === cinemaNavKey || (a.dataset.nav === 'more' && MORE_PAGES.has(page));
@@ -1677,6 +1759,7 @@ async function route() {
     else if (page === 'downloads') await viewDownloads(view);
     else if (page === 'remote' && window.AiyoriRemote) await window.AiyoriRemote.view(view);
     else if (page === 'offline' && window.AiyoriOffline) await window.AiyoriOffline.view(view);
+    else if (page === 'plugins' && window.AiyoriPlugins) await window.AiyoriPlugins.view(view, { mode: 'anime', queryParams });
     else if (page === 'providers') await viewProviders(view, queryParams);
     else if (page === 'media' && /^\d+$/.test(arg)) await viewMedia(view, arg, queryParams.get('tab') || 'eps');
     else if (page === 'settings' && isCinema && window.AiyoriCinemaSettings) await window.AiyoriCinemaSettings.view(view, queryParams);

@@ -45,6 +45,8 @@ DEFAULTS: dict = {
                "audio_pref": "original",                       # original | dub
                "sub_gap": 8,                                   # px entre a legenda de cima e a de baixo (-8–40, passo 2)
                "sub_blur_aux": False,                          # Modo Spoiler: legenda de auxílio borrada
+               "video_mode": "auto",                           # auto | direct | hls
+               "video_quality": "source",                      # source | 1080p | 720p | 480p
                "migrated": False},                             # true após o 1º salvamento: ignora o LS antigo
     "appearance": {"accent": "sapphire", "theme": "aiyori", "dynamic_cover_accent": True},
     "ui_language": "pt-BR",                            # idioma da interface (pt-BR | en | es | ja); legendas/tradução são outra chave
@@ -54,6 +56,7 @@ DEFAULTS: dict = {
                   "preferred_resolution": "1080p", "preferred_groups": []},     # dir vazio = 1ª pasta da biblioteca ou data/downloads
     "audio_preference": "any",                         # any | ja | dual | en | pt-br (ranking/busca de releases de anime)
     "video_encoder": "auto",                            # auto (GPU se houver) | cpu
+    "mediastream_lan_quality": "720p",                  # source | 1080p | 720p | 480p
     "auto_transcode_after_download": False,
     "media_cache_max_gb": 10,                           # MP4 preparados em cache/play; 0 = ilimitado
     "tts": {"engine": "edge", "voices": {}, "speed": 1.0, "fallback": True, "cache_max_mb": 150},

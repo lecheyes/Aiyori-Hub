@@ -1,0 +1,19 @@
+services:
+  aiyori-hub:
+    build: .
+    container_name: aiyori-hub
+    ports:
+      - "18770:18770"
+    volumes:
+      # Persistent config, SQLite DB, cache and pairing keys
+      - ./data:/data
+      # Local media library (add :ro if read-only on your NAS)
+      - ./media:/media
+    environment:
+      - AIYORI_HUB_HOST=0.0.0.0
+      - AIYORI_HUB_PORT=18770
+      - AIYORI_HUB_DATA=/data
+      - AIYORI_HEADLESS=1
+      # Optional: comma-separated LAN hostnames/IPs allowed in Host header (never "*")
+      # - AIYORI_ALLOWED_HOSTS=nas.local,192.168.1.50
+    restart: unless-stopped

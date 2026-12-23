@@ -12,6 +12,8 @@
   const DISPLAY = () => [['single', T('menu.single')], ['dual', T('menu.dual')]];
   const AUDIO_PREF = () => [['original', T('menu.audio_original')], ['dub', T('menu.audio_dub')]];
   const ENCODER = () => [['auto', T('menu.enc_auto')], ['cpu', T('menu.enc_cpu')]];
+  const VIDEO_MODE = () => [['auto', T('menu.vm_auto')], ['direct', T('menu.vm_direct')], ['hls', T('menu.vm_hls')]];
+  const VIDEO_QUALITY = () => [['source', T('menu.vq_source')], ['1080p', '1080p'], ['720p', '720p'], ['480p', '480p']];
 
   let ctx = null;
   let stack = [];             // submenus abertos
@@ -65,6 +67,8 @@
     audio: { get title() { return T('menu.audio'); }, value: () => (ctx.audios().find((a) => a[0] === ctx.audio()) || [null, '—'])[1],
       items: () => ctx.audios().map(([k, text]) => ({ type: 'radio', text, on: ctx.audio() === k, run: () => ctx.setAudio(k) })) },
     audiopref: pref(() => T('menu.audiopref'), 'audio_pref', AUDIO_PREF),
+    videoMode: choice(() => T('menu.video_mode'), VIDEO_MODE, () => (ctx.videoMode ? ctx.videoMode() : 'auto'), (v) => ctx.setVideoMode && ctx.setVideoMode(v)),
+    videoQuality: choice(() => T('menu.video_quality'), VIDEO_QUALITY, () => (ctx.videoQuality ? ctx.videoQuality() : 'source'), (v) => ctx.setVideoQuality && ctx.setVideoQuality(v)),
     encoder: choice(() => T('menu.encoder'), ENCODER, () => (window.AiyoriPrefs.config() || {}).video_encoder || 'auto', ctx_setEncoder),
     prefs: { get title() { return T('menu.prefs'); }, value: () => '',
       items: () => [link(pages.audio), link(pages.audiopref), window.AiyoriPrefs.isLocal() ? link(pages.encoder) : null,
@@ -86,6 +90,7 @@
     const base = [pages.speed];
     if (audioCount > 1) base.push(link(pages.audio));
     else if (audioCount === 1) base.push({ type: 'page', page: pages.audio, text: pages.audio.title, disabled: true, value: pages.audio.value() });
+    if (ctx.hasMediastream && ctx.hasMediastream()) base.push(link(pages.videoMode), link(pages.videoQuality));
     base.push(pages.autoplay, pages.autonext, pages.skip, pages.visual, pages.appearance, pages.prefs);
     return base
       .map((page) => (page && page.type ? page : (page === pages.skip && !skippable

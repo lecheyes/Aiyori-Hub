@@ -10,11 +10,43 @@ permissions:
   contents: write
 
 jobs:
-  release-windows:
-    runs-on: windows-latest
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x86_64
+            bundles: nsis
+          - os: ubuntu-latest
+            platform: linux-x86_64
+            bundles: "appimage,deb"
+          - os: macos-latest
+            platform: darwin-aarch64
+            bundles: "dmg,app"
+    runs-on: ${{ matrix.os }}
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libssl-dev \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            fuse \
+            libfuse2
 
       - name: Setup Python 3.12
         uses: actions/setup-python@v5
@@ -39,107 +71,139 @@ jobs:
           workspaces: src-tauri
 
       - name: Install Python dependencies
-        shell: pwsh
+        shell: bash
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-build.txt pytest
 
       - name: Run Python and Web regression tests
-        shell: pwsh
+        shell: bash
         run: |
           node --test tests/test_web_sanity.mjs
-          python -m pytest tests/test_platform_os.py tests/test_diagnostics.py tests/test_remote.py -q
+          python -m pytest tests/test_cross_platform_release.py tests/test_platform_os.py tests/test_diagnostics.py tests/test_remote.py -q
 
       - name: Build Python sidecar (--onedir)
-        shell: pwsh
+        shell: bash
         run: python tools/build_sidecar.py
 
       - name: Run Rust unit tests
-        shell: pwsh
+        shell: bash
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
-      - name: Build NSIS installer (Tauri v2)
-        shell: pwsh
+      - name: Build Tauri v2 bundles
+        shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+          BUNDLES: ${{ matrix.bundles }}
         run: |
-          $override = @{}
-          if ($env:TAURI_SIGNING_PRIVATE_KEY) {
-            Write-Host "Assinatura do updater detectada; ativando createUpdaterArtifacts."
-            $override["bundle"] = @{ createUpdaterArtifacts = $true }
-          }
-          if ($env:TAURI_UPDATER_PUBKEY) {
-            $override["plugins"] = @{ updater = @{ pubkey = $env:TAURI_UPDATER_PUBKEY } }
-          }
+          override_path="$RUNNER_TEMP/tauri-release-override.json"
+          has_override="$(python -c '
+          import json, os, pathlib
+          data = {}
+          if os.environ.get("TAURI_SIGNING_PRIVATE_KEY"):
+              data["bundle"] = {"createUpdaterArtifacts": True}
+          if os.environ.get("TAURI_UPDATER_PUBKEY"):
+              data["plugins"] = {"updater": {"pubkey": os.environ["TAURI_UPDATER_PUBKEY"]}}
+          if data:
+              pathlib.Path(os.environ["RUNNER_TEMP"], "tauri-release-override.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+              print("1")
+          else:
+              print("0")
+          ')"
+          if [ "$has_override" = "1" ]; then
+            npx --yes @tauri-apps/cli@^2 build --bundles "$BUNDLES" --config "$override_path"
+          else
+            npx --yes @tauri-apps/cli@^2 build --bundles "$BUNDLES"
+          fi
 
-          if ($override.Count -gt 0) {
-            $cfgFile = Join-Path $env:RUNNER_TEMP "tauri-release-override.json"
-            $override | ConvertTo-Json -Depth 5 | Set-Content -Path $cfgFile -Encoding UTF8
-            npx --yes @tauri-apps/cli@^2 build --bundles nsis --config $cfgFile
-          } else {
-            npx --yes @tauri-apps/cli@^2 build --bundles nsis
-          }
-
-      - name: Prepare release artifacts, latest.json and SHA256SUMS.txt
-        id: artifacts
-        shell: pwsh
+      - name: Collect raw platform artifacts
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          $nsisDir = "src-tauri/target/release/bundle/nsis"
-          $outDir = "release-artifacts"
-          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          python -c '
+          import os, shutil
+          from pathlib import Path
 
-          $installers = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" -File
-          if (-not $installers) {
-            throw "Nenhum instalador NSIS encontrado em $nsisDir"
-          }
-          foreach ($f in $installers) {
-            $normName = ($f.Name -replace '\s+', '.')
-            Copy-Item $f.FullName -Destination (Join-Path $outDir $normName) -Force
-          }
+          bundle_root = Path("src-tauri/target/release/bundle")
+          out_dir = Path("raw-artifacts") / os.environ["PLATFORM"]
+          out_dir.mkdir(parents=True, exist_ok=True)
+          allowed_dirs = ("nsis", "appimage", "deb", "dmg", "macos")
+          suffixes = ("-setup.exe", ".AppImage", ".AppImage.tar.gz", ".deb", ".dmg", ".app.tar.gz", ".sig")
+          count = 0
+          for sub in allowed_dirs:
+              d = bundle_root / sub
+              if not d.is_dir():
+                  continue
+              for f in d.iterdir():
+                  if f.is_file() and any(f.name.endswith(s) for s in suffixes):
+                      shutil.copy2(f, out_dir / f.name)
+                      count += 1
+          if count == 0:
+              raise SystemExit(f"No artifacts collected from {bundle_root}")
+          print(f"Collected {count} files into {out_dir}")
+          '
 
-          $sigs = Get-ChildItem -Path $nsisDir -Filter "*.sig" -File
-          if ($sigs) {
-            foreach ($s in $sigs) {
-              $normSig = ($s.Name -replace '\s+', '.')
-              Copy-Item $s.FullName -Destination (Join-Path $outDir $normSig) -Force
-            }
-            $conf = Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
-            $version = $conf.version
-            $tag = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { "v$version" }
-            $exe = $installers | Select-Object -First 1
-            $exeNormName = ($exe.Name -replace '\s+', '.')
-            if ($exeNormName -match '\s') {
-              throw "Normalized installer name still contains whitespace: $exeNormName"
-            }
-            $sigOutPath = Join-Path $outDir "$exeNormName.sig"
-            if (Test-Path $sigOutPath) {
-              $sigText = (Get-Content $sigOutPath -Raw).Trim()
-              $dlUrl = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/$tag/$exeNormName"
-              $latest = @{
-                version   = $version
-                notes     = "Aiyori Hub $tag"
-                pub_date  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-                platforms = @{
-                  "windows-x86_64" = @{
-                    signature = $sigText
-                    url       = $dlUrl
-                  }
-                }
-              }
-              $latest | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $outDir "latest.json") -Encoding UTF8
-            }
-          }
+      - name: Upload platform artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: raw-artifacts/${{ matrix.platform }}/*
+          if-no-files-found: error
 
-          $sumsPath = Join-Path $outDir "SHA256SUMS.txt"
-          $lines = Get-ChildItem -Path $outDir -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name | ForEach-Object {
-            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $($_.Name)"
-          }
-          $lines | Set-Content -Path $sumsPath -Encoding UTF8
-          Write-Host "Artefatos gerados:"
-          Get-ChildItem -Path $outDir -File | Select-Object Name, Length
+  docker-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify headless Docker build
+        shell: bash
+        run: docker build -t aiyori-hub:release .
+
+  publish-release:
+    needs: [build-desktop, docker-verify]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: raw-artifacts
+          pattern: desktop-*
+
+      - name: Consolidate latest.json and SHA256SUMS.txt
+        shell: bash
+        run: |
+          version="$(python -c 'import json; print(json.load(open("src-tauri/tauri.conf.json", encoding="utf-8"))["version"])')"
+          tag="${GITHUB_REF_NAME}"
+          case "$tag" in
+            v*) ;;
+            *) tag="v${version}" ;;
+          esac
+          python scripts/build_release_manifest.py \
+            --input-dir raw-artifacts \
+            --output-dir release-artifacts \
+            --repo "${GITHUB_REPOSITORY}" \
+            --version "$version" \
+            --tag "$tag"
+          ls -la release-artifacts
+
+      - name: Upload consolidated release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: release-artifacts/*
+          if-no-files-found: error
 
       - name: Create Draft GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')

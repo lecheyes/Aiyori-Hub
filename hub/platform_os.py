@@ -14,7 +14,7 @@ import posixpath
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 _log = logging.getLogger("aiyori.platform_os")
@@ -40,6 +40,56 @@ def is_macos() -> bool:
 def is_linux() -> bool:
     """Retorna ``True`` quando executando no Linux."""
     return sys.platform.startswith("linux")
+
+
+def is_headless(env: Mapping[str, str] | None = None) -> bool:
+    """Retorna ``True`` quando ``AIYORI_HEADLESS`` está habilitado (ex.: Docker/NAS)."""
+    environ = env if env is not None else os.environ
+    return str(environ.get("AIYORI_HEADLESS") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def find_binary(
+    name: str,
+    extra_dirs: Sequence[Path | str] = (),
+    *,
+    which_fn: Callable[[str], str | None] = shutil.which,
+    is_file_fn: Callable[[str], bool] = os.path.isfile,
+) -> str | None:
+    """Resolve um binário multiplataforma em ``extra_dirs``, ``PATH`` e diretórios padrão do SO."""
+    base_name = str(name or "").strip()
+    if not base_name:
+        return None
+    if is_windows():
+        names = (base_name,) if base_name.lower().endswith(".exe") else (f"{base_name}.exe", base_name)
+    else:
+        names = (base_name,)
+
+    for d in extra_dirs:
+        if not d:
+            continue
+        dir_path = Path(d)
+        for cand_name in names:
+            cand = str(dir_path / cand_name)
+            if is_file_fn(cand):
+                return cand
+
+    for cand_name in names:
+        found = which_fn(cand_name)
+        if found and is_file_fn(found):
+            return str(found)
+
+    fallback_dirs: tuple[str, ...] = ()
+    if is_macos():
+        fallback_dirs = ("/opt/homebrew/bin", "/usr/local/bin")
+    elif is_linux():
+        fallback_dirs = ("/usr/bin", "/usr/local/bin")
+
+    for d in fallback_dirs:
+        for cand_name in names:
+            cand = posixpath.join(d, cand_name)
+            if is_file_fn(cand):
+                return cand
+    return None
 
 
 def subprocess_kwargs(hide_window: bool = True, *, low_priority: bool = False) -> dict[str, int]:
@@ -72,6 +122,8 @@ def set_normal_priority(proc: subprocess.Popen) -> None:
 
 def open_folder(path: Path | str) -> bool:
     """Abre ``path`` no gerenciador de arquivos do sistema sem lançar exceção não tratada."""
+    if is_headless():
+        return False
     target = Path(path)
     if not target.is_dir():
         return False
@@ -161,6 +213,8 @@ def _copy_clipboard_win32(text: str) -> bool:
 
 def copy_to_clipboard(text: str) -> bool:
     """Copia ``text`` para a área de transferência do SO atual."""
+    if is_headless():
+        return False
     if is_windows():
         try:
             if _copy_clipboard_win32(text):

@@ -62,17 +62,37 @@ jobs:
 
       - name: Targeted pytest suites
         shell: bash
-        run: python -m pytest tests/test_remote.py tests/test_local_ai.py tests/test_platform_os.py tests/test_diagnostics.py tests/test_offline.py tests/test_audio.py tests/test_tray.py -q
+        run: python -m pytest tests/test_cross_platform_release.py tests/test_remote.py tests/test_local_ai.py tests/test_platform_os.py tests/test_diagnostics.py tests/test_offline.py tests/test_audio.py tests/test_tray.py -q
 
       - name: Main hub test suite
         shell: bash
         run: python -W default tests/test_hub.py
 
   tauri-rust:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libssl-dev \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -83,15 +103,25 @@ jobs:
           workspaces: src-tauri
 
       - name: Prepare sidecar resource placeholder
-        shell: pwsh
+        shell: bash
         run: |
-          New-Item -ItemType Directory -Force -Path "src-tauri/resources/sidecar" | Out-Null
-          if (-not (Get-ChildItem -Path "src-tauri/resources/sidecar" -Force -ErrorAction SilentlyContinue)) {
-            Set-Content -Path "src-tauri/resources/sidecar/.ci-placeholder" -Value "placeholder" -Encoding UTF8
-          }
+          mkdir -p src-tauri/resources/sidecar
+          if [ -z "$(ls -A src-tauri/resources/sidecar 2>/dev/null)" ]; then
+            echo "placeholder" > src-tauri/resources/sidecar/.ci-placeholder
+          fi
 
       - name: Check and test Tauri Rust crate
-        shell: pwsh
+        shell: bash
         run: |
-          cargo check --manifest-path src-tauri/Cargo.toml
+          cargo check --manifest-path src-tauri/Cargo.toml --all-targets
           cargo test --manifest-path src-tauri/Cargo.toml
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build headless Docker image
+        shell: bash
+        run: docker build -t aiyori-hub:ci .

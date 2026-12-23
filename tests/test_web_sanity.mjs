@@ -274,7 +274,7 @@ test('módulos em web/modules/, precache SW r4 e botão de diagnóstico i18n', (
   const html = fs.readFileSync(path.join(WEB_DIR, 'index.html'), 'utf8');
   const settingsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'settings-view.js'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r26'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r30'/);
   assert.match(swSrc, /const\s+OFF\s*=\s*'aiyori-offline-v1'/);
 
   const moduleFiles = listJsFiles(path.join(WEB_DIR, 'modules')).map((f) => `/modules/${f}`);
@@ -282,6 +282,7 @@ test('módulos em web/modules/, precache SW r4 e botão de diagnóstico i18n', (
     '/modules/catalog-views.js',
     '/modules/player-study.js',
     '/modules/player-subs.js',
+    '/modules/plugins-view.js',
     '/modules/remote-view.js',
     '/modules/settings-view.js',
   ]);
@@ -818,7 +819,7 @@ test('desktop shell: delegação de links externos, contextmenu, atalhos de brow
   const appSrc = fs.readFileSync(path.join(WEB_DIR, 'app.js'), 'utf8');
   const swSrc = fs.readFileSync(path.join(WEB_DIR, 'sw.js'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r26'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r30'/);
   assert.match(appSrc, /function\s+isTauriDesktop\(/);
   assert.match(appSrc, /function\s+isExternalHttpUrl\(/);
   assert.match(appSrc, /function\s+openExternalUrl\(/);
@@ -842,4 +843,207 @@ test('remote subtitle overlay: não renderiza rem.sub_ready_gap nem pílula vazi
   assert.match(remoteSrc, /class:\s*'rm-sub-overlay is-empty'/);
   assert.match(remoteSrc, /if\s*\(!cue\s*\|\|\s*\(!orig\s*&&\s*!tr\)\)\s*\{[\s\S]*?stageEmptyEl\.textContent\s*=\s*'';[\s\S]*?stageEmptyEl\.hidden\s*=\s*true;[\s\S]*?subOverlayEl\.classList\.add\('is-empty'\);/);
   assert.match(cssSrc, /\.rm-stage\.is-video\s+\.rm-sub-overlay\.is-empty\s*\{[^}]*opacity:\s*0;[^}]*visibility:\s*hidden;[^}]*pointer-events:\s*none;/);
+});
+
+test('Fase 2 v3.0: Skip OP/ED/Recap, selos Filler/Recap, paridade i18n e SW r27', () => {
+  const swSrc = fs.readFileSync(path.join(WEB_DIR, 'sw.js'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(WEB_DIR, 'app.js'), 'utf8');
+  const playerSrc = fs.readFileSync(path.join(WEB_DIR, 'player.js'), 'utf8');
+  const barSrc = fs.readFileSync(path.join(WEB_DIR, 'playerbar.js'), 'utf8');
+  const shortcutsSrc = fs.readFileSync(path.join(WEB_DIR, 'shortcuts.js'), 'utf8');
+  const settingsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'settings-view.js'), 'utf8');
+  const stylesSrc = fs.readFileSync(path.join(WEB_DIR, 'styles.css'), 'utf8');
+  const playerCssSrc = fs.readFileSync(path.join(WEB_DIR, 'player.css'), 'utf8');
+
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r30'/);
+
+  // Chaves i18n nos 4 locales (sem emojis).
+  const requiredKeys = [
+    'bar.recap',
+    'bar.preview',
+    'p.skip_recap',
+    'p.skip_preview',
+    'ep.flag_filler',
+    'ep.flag_recap',
+    'set.auto_skip',
+    'set.auto_skip_d',
+    'sc.act_skip_segment',
+  ];
+  const emojiRe = /\p{Extended_Pictographic}/u;
+  for (const loc of ['pt-BR', 'en', 'es', 'ja']) {
+    const src = fs.readFileSync(path.join(WEB_DIR, 'lang', `${loc}.js`), 'utf8');
+    for (const k of requiredKeys) {
+      const m = src.match(new RegExp(`"${k.replace(/\./g, '\\.')}":\\s*"([^"]+)"`));
+      assert.ok(m, `Chave ${k} ausente em ${loc}.js`);
+      assert.equal(emojiRe.test(m[1]), false, `Emoji proibido em ${loc}.js -> ${k}`);
+    }
+  }
+
+  // Isolamento Anime vs Cinema para flags de filler/recap.
+  assert.match(appSrc, /dataset\.appMode\s*!==\s*'cinema'[\s\S]{0,120}\/api\/anime\/\$\{m\.id\}\/episode-flags/);
+  assert.equal(appSrc.includes('innerHTML'), false, 'app.js não deve usar innerHTML');
+
+  // CSS usando apenas tokens ui-polish (sem hex/rgb literal nas regras de flag/skip).
+  const fillerRule = stylesSrc.match(/\.ep-flag-filler\s*\{[^}]+\}/);
+  const recapRule = stylesSrc.match(/\.ep-flag-recap\s*\{[^}]+\}/);
+  assert.ok(fillerRule && recapRule, 'Regras .ep-flag-filler e .ep-flag-recap devem existir');
+  assert.equal(/#[0-9a-f]{3,8}/i.test(fillerRule[0] + recapRule[0]), false);
+  assert.equal(/rgba?\(\s*\d/.test(fillerRule[0] + recapRule[0]), false);
+  assert.match(playerCssSrc, /\.pl-seg\.recap,\s*\.pl-seg\.preview\s*\{/);
+
+  // Player skip-times + barra + atalho Shift+S + toggle em Configurações.
+  assert.match(playerSrc, /\/api\/episodes\/\$\{fileId\}\/skip-times/);
+  assert.match(playerSrc, /skip_segment:/);
+  assert.match(barSrc, /bar\.recap/);
+  assert.match(barSrc, /bar\.preview/);
+  assert.match(shortcutsSrc, /skip_segment:\s*'Shift\+S'/);
+  assert.match(settingsSrc, /id:\s*'cfg-auto-skip'/);
+  assert.match(settingsSrc, /skip_mode:\s*autoSkip\.checked\s*\?\s*'auto'\s*:\s*'button'/);
+});
+
+test('Fase 3 v3.0: AniList OAuth Sync, isolamento Cinema, i18n sem emojis e SW r28', () => {
+  const swSrc = fs.readFileSync(path.join(WEB_DIR, 'sw.js'), 'utf8');
+  const settingsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'settings-view.js'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(WEB_DIR, 'app.js'), 'utf8');
+  const playerSrc = fs.readFileSync(path.join(WEB_DIR, 'player.js'), 'utf8');
+  const listsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'catalog-views.js'), 'utf8');
+  const stylesSrc = fs.readFileSync(path.join(WEB_DIR, 'styles.css'), 'utf8');
+
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r30'/);
+  assert.match(settingsSrc, /id:\s*'anilist-sync-panel'/);
+  assert.match(settingsSrc, /\/api\/anilist\/connect/);
+  assert.match(settingsSrc, /\/api\/anilist\/disconnect/);
+  assert.match(settingsSrc, /\/api\/anilist\/sync/);
+  assert.match(settingsSrc, /openExternalUrl/);
+  assert.equal(/client_secret\s*[:=]\s*['"][^'"]+['"]/i.test(settingsSrc + appSrc + playerSrc + listsSrc), false);
+  assert.equal(settingsSrc.includes('innerHTML'), false);
+  assert.equal(listsSrc.includes('innerHTML'), false);
+  assert.equal(playerSrc.includes('innerHTML'), false);
+  assert.match(playerSrc, /done\s*>=\s*0\.85/);
+  assert.match(playerSrc, /anilistNotified/);
+  assert.match(appSrc, /loadAnilistBar/);
+  assert.match(appSrc, /dataset\.appMode\s*!==\s*'cinema'/);
+  assert.match(listsSrc, /\/api\/anilist\/list/);
+
+  const anilistCss = stylesSrc.slice(stylesSrc.indexOf('/* AniList OAuth Sync'));
+  assert.ok(anilistCss.length > 50, 'bloco CSS AniList OAuth Sync deve existir');
+  assert.equal(/#[0-9a-f]{3,8}/i.test(anilistCss), false, 'CSS AniList não deve conter hex literal');
+  assert.equal(/rgba?\(\s*\d/.test(anilistCss), false, 'CSS AniList não deve conter rgb/rgba literal');
+
+  const alKeys = [
+    'al.title', 'al.client_id', 'al.open_auth', 'al.token_label', 'al.connect',
+    'al.connected_as', 'al.auto_sync', 'al.allow_downgrade', 'al.sync_now',
+    'al.disconnect', 'al.token_expired', 'al.toast_synced', 'al.toast_queued',
+    'al.status_CURRENT', 'al.status_PLANNING', 'al.status_COMPLETED',
+    'al.status_PAUSED', 'al.status_DROPPED', 'al.status_REPEATING',
+    'al.pending_badge', 'al.save', 'al.saved',
+  ];
+  const emojiRe = /\p{Extended_Pictographic}/u;
+  for (const loc of ['pt-BR', 'en', 'es', 'ja']) {
+    const src = fs.readFileSync(path.join(WEB_DIR, 'lang', `${loc}.js`), 'utf8');
+    for (const k of alKeys) {
+      const m = src.match(new RegExp(`"${k.replace(/\./g, '\\.')}":\\s*"([^"]+)"`));
+      assert.ok(m, `Chave ${k} ausente em ${loc}.js`);
+      assert.equal(emojiRe.test(m[1]), false, `Emoji proibido em ${loc}.js -> ${k}`);
+    }
+  }
+});
+
+test('Fase 4 v3.0: Mediastream FFmpeg/HLS, legendas separadas, i18n sem emojis e SW r29', () => {
+  const swSrc = fs.readFileSync(path.join(WEB_DIR, 'sw.js'), 'utf8');
+  const playerSrc = fs.readFileSync(path.join(WEB_DIR, 'player.js'), 'utf8');
+  const subsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'player-subs.js'), 'utf8');
+  const menuSrc = fs.readFileSync(path.join(WEB_DIR, 'player-menu.js'), 'utf8');
+  const settingsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'settings-view.js'), 'utf8');
+  const playerCss = fs.readFileSync(path.join(WEB_DIR, 'player.css'), 'utf8');
+
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r30'/);
+  assert.match(swSrc, /p\.startsWith\('\/api\/mediastream\/'\)/);
+  assert.match(swSrc, /\\\.?\(m3u8\|ts\|m4s\)|\\.\(m3u8\|ts\|m4s\)/);
+
+  assert.equal(playerSrc.includes('innerHTML'), false);
+  assert.equal(subsSrc.includes('innerHTML'), false);
+  assert.equal(menuSrc.includes('innerHTML'), false);
+  assert.equal(settingsSrc.includes('innerHTML'), false);
+
+  assert.match(playerSrc, /\/api\/episodes\/\$\{fileId\}\/stream-info/);
+  assert.match(playerSrc, /\/api\/mediastream\/start/);
+  assert.match(playerSrc, /setStreamBadge/);
+  assert.match(menuSrc, /videoMode/);
+  assert.match(menuSrc, /videoQuality/);
+  assert.match(settingsSrc, /id:\s*'mediastream-panel'/);
+  assert.match(settingsSrc, /\/api\/mediastream\/cleanup/);
+
+  const badgeRule = playerCss.match(/\.pl-stream-badge\s*\{[^}]+\}/);
+  assert.ok(badgeRule, '.pl-stream-badge deve existir em player.css');
+  assert.equal(/#[0-9a-f]{3,8}/i.test(badgeRule[0]), false);
+  assert.equal(/rgba?\(\s*\d/.test(badgeRule[0]), false);
+
+  const msKeys = [
+    'menu.video_mode', 'menu.video_quality', 'menu.vm_auto', 'menu.vm_direct', 'menu.vm_hls', 'menu.vq_source',
+    'ms.title', 'ms.ok', 'ms.missing', 'ms.status_line', 'ms.usage_line',
+    'ms.lan_quality', 'ms.lan_quality_d', 'ms.clear_btn', 'ms.cleared',
+    'ms.local_only', 'ms.starting', 'ms.badge_direct', 'ms.badge_remux', 'ms.badge_transcode',
+  ];
+  const emojiRe = /\p{Extended_Pictographic}/u;
+  for (const loc of ['pt-BR', 'en', 'es', 'ja']) {
+    const src = fs.readFileSync(path.join(WEB_DIR, 'lang', `${loc}.js`), 'utf8');
+    for (const k of msKeys) {
+      const m = src.match(new RegExp(`"${k.replace(/\./g, '\\.')}":\\s*"([^"]+)"`));
+      assert.ok(m, `Chave ${k} ausente em ${loc}.js`);
+      assert.equal(emojiRe.test(m[1]), false, `Emoji proibido em ${loc}.js -> ${k}`);
+    }
+  }
+});
+
+test('Fase 5 v3.0: Aba unificada Plugins, escopo Cinema/Animes, tokens CSS, i18n e SW r30', () => {
+  const swSrc = fs.readFileSync(path.join(WEB_DIR, 'sw.js'), 'utf8');
+  const html = fs.readFileSync(path.join(WEB_DIR, 'index.html'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(WEB_DIR, 'app.js'), 'utf8');
+  const moviesSrc = fs.readFileSync(path.join(WEB_DIR, 'movies.js'), 'utf8');
+  const pluginsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'plugins-view.js'), 'utf8');
+  const settingsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'settings-view.js'), 'utf8');
+  const cinSetSrc = fs.readFileSync(path.join(WEB_DIR, 'cinema-settings.js'), 'utf8');
+  const stylesSrc = fs.readFileSync(path.join(WEB_DIR, 'styles.css'), 'utf8');
+
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r30'/);
+  assert.ok(html.includes('<script src="/modules/plugins-view.js" defer></script>'));
+  assert.ok(html.includes('href="#/plugins"'));
+  assert.ok(html.includes('href="#/movies/plugins"'));
+
+  assert.match(appSrc, /page === 'plugins' && window\.AiyoriPlugins/);
+  assert.match(moviesSrc, /arg1 === 'plugins' && window\.AiyoriPlugins/);
+  assert.match(settingsSrc, /id:\s*'set-plugins-panel'/);
+  assert.match(settingsSrc, /href:\s*'#\/plugins'/);
+  assert.match(cinSetSrc, /href:\s*'#\/movies\/plugins'/);
+
+  assert.equal(/innerHTML|outerHTML|\beval\s*\(|new\s+Function/.test(pluginsSrc), false);
+  assert.match(pluginsSrc, /\/api\/plugins\/install/);
+  assert.match(pluginsSrc, /\/api\/plugins\/registries/);
+  assert.match(pluginsSrc, /\/api\/plugins\/registries\/refresh/);
+  assert.match(pluginsSrc, /\/toggle/);
+  assert.match(pluginsSrc, /\/health/);
+  assert.match(pluginsSrc, /\/update/);
+
+  const plgCssIdx = stylesSrc.indexOf('/* ---------- Plugins unificados');
+  assert.ok(plgCssIdx > 0, 'bloco CSS .plg-* deve existir');
+  const plgCss = stylesSrc.slice(plgCssIdx);
+  assert.equal(/#[0-9a-fA-F]{3,8}\b|\brgba?\(\s*\d|\bhsla?\(/.test(plgCss), false, 'CSS .plg-* deve usar apenas tokens ui-polish');
+
+  const plgKeys = [
+    'nav.plugins', 'plg.title', 'plg.desc', 'plg.tab_catalog', 'plg.tab_installed',
+    'plg.scope_anime', 'plg.scope_cinema', 'plg.scope_both', 'plg.scope_all',
+    'plg.install', 'plg.installed', 'plg.update', 'plg.remove', 'plg.test_conn',
+    'plg.install_url', 'plg.import_json', 'plg.manage_registries',
+    'plg.settings_title', 'plg.settings_cta', 'plg.local_only',
+  ];
+  const emojiRe = /\p{Extended_Pictographic}/u;
+  for (const loc of LANGS) {
+    const src = fs.readFileSync(path.join(LANG_DIR, `${loc}.js`), 'utf8');
+    for (const k of plgKeys) {
+      const m = src.match(new RegExp(`"${k.replace(/\./g, '\\.')}":\\s*"([^"]+)"`));
+      assert.ok(m, `Chave ${k} ausente em ${loc}.js`);
+      assert.equal(emojiRe.test(m[1]), false, `Emoji proibido em ${loc}.js -> ${k}`);
+    }
+  }
 });

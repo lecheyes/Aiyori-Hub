@@ -34,11 +34,10 @@ READ_ONLY = ("aria2.tellStatus", "aria2.getFiles", "aria2.getVersion", "aria2.ge
 
 def find_aria2() -> Path | None:
     from .. import paths
-    name = "aria2c.exe" if platform_os.is_windows() else "aria2c"
-    for candidate in (paths.user_bin_dir() / name, paths.bin_dir() / name, cfgmod.ROOT / "bin" / name):
-        if candidate.is_file():
-            return candidate
-    found = shutil.which("aria2c")
+    found = platform_os.find_binary(
+        "aria2c",
+        extra_dirs=(paths.user_bin_dir(), paths.bin_dir(), cfgmod.ROOT / "bin"),
+    )
     return Path(found) if found else None
 
 

@@ -58,7 +58,8 @@ html[data-theme="light"] .player .pl-help { color: var(--text); }
 .pl-segs { display: flex; gap: 3px; width: 100%; height: 4px; transition: height var(--dur-1, .12s); }
 .pl-bar:hover .pl-segs, .pl-bar.dragging .pl-segs { height: 6px; }
 .pl-seg { position: relative; flex-basis: 0; min-width: 2px; overflow: hidden; border-radius: 3px; background: rgba(var(--hud-rgb),.24); }
-.pl-seg.op, .pl-seg.ed { background: rgba(var(--hud-rgb),.38); }
+.pl-seg.op, .pl-seg.ed { background: rgba(var(--accent-rgb), .36); }
+.pl-seg.recap, .pl-seg.preview { background: rgba(var(--warn-rgb), .32); }
 .pl-seg i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; }
 .pl-seg .buf { background: rgba(var(--hud-rgb),.26); }
 .pl-seg .fill { background: var(--accent); }
@@ -183,4 +184,11 @@ html[data-theme="light"] .player .pl-help { color: var(--text); }
 .pl-shadow-badge { position: absolute; top: 64px; right: 18px; z-index: 5; padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
   background: rgba(var(--scrim-rgb), .82); border: 1px solid rgba(var(--accent-rgb), .45); color: var(--accent); backdrop-filter: blur(8px); pointer-events: none; }
 .pl-shadow-badge.waiting { border-color: var(--hud-ok); color: var(--hud-ok); }
+.pl-stream-badge { display: inline-flex; align-items: center; flex: none; margin-left: 8px; padding: 1px 7px; border-radius: 999px; font-size: 10px; font-weight: 700;
+  letter-spacing: .04em; text-transform: uppercase; color: var(--hud-fg); background: rgba(var(--accent-rgb), .24); border: 1px solid rgba(var(--accent-rgb), .48); vertical-align: middle; }
+.pl-stream-badge.is-remux { background: rgba(var(--ok-rgb), .2); border-color: rgba(var(--ok-rgb), .48); }
+.pl-stream-badge.is-transcode { background: rgba(var(--warn-rgb), .22); border-color: rgba(var(--warn-rgb), .52); }
+.pl-subs.sub-top { bottom: auto; top: 14%; }
+.pl-subs .sub-italic { font-style: italic; }
+.pl-subs .sub-bold { font-weight: 700; }
 @media (prefers-reduced-motion: reduce) { .pl-top, .pl-bottom, .pl-panel { transition: none; animation: none !important; } }

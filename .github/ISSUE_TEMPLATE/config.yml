@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/lecheyes/Aiyori-Hub/security/advisories/new
+    about: Report vulnerabilities privately. Do not open public issues for security problems.
+  - name: Aiyori Extension issues
+    url: https://github.com/lecheyes/aiyori-extension
+    about: Bugs and requests for the companion browser extension belong in its own repository.

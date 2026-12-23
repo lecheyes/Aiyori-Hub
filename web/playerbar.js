@@ -3,7 +3,10 @@
 
 (() => {
   const $ = (id) => document.getElementById(id);
-  const kindName = (k) => (k === 'op' ? window.t('bar.opening') : k === 'ed' ? window.t('bar.ending') : '');
+  const kindName = (k) => (k === 'op' ? window.t('bar.opening')
+    : k === 'ed' ? window.t('bar.ending')
+    : k === 'recap' ? window.t('bar.recap')
+    : k === 'preview' ? window.t('bar.preview') : '');
   const PREVIEW_TIMEOUT = 400;
 
   let video = null;
@@ -17,9 +20,13 @@
   let previewBroken = false;
   let wake = () => {};
   let seekEnd = () => {};
+  let getTime = null;
+  let getDuration = null;
+  let onSeek = null;
 
   const fmt = (s) => window.AiyoriHub.fmtTime(s);
-  const total = () => (video && isFinite(video.duration) && video.duration) || duration;
+  const curTime = () => (getTime ? getTime() : (video ? video.currentTime || 0 : 0));
+  const total = () => (getDuration ? getDuration() : ((video && isFinite(video.duration) && video.duration) || duration));
   const chapterAt = (t) => chapters.find((c) => t >= c.start && t < c.end) || null;
   const chapterName = (c) => (c ? kindName(c.kind) || c.title || window.t('bar.episode') : window.t('bar.episode'));
 
@@ -45,7 +52,9 @@
 
   function bufferedEnd() {
     const b = video.buffered;
-    for (let i = 0; i < b.length; i++) if (b.start(i) <= video.currentTime + 0.5 && b.end(i) >= video.currentTime) return b.end(i);
+    const raw = video.currentTime || 0;
+    const offset = curTime() - raw;
+    for (let i = 0; i < b.length; i++) if (b.start(i) <= raw + 0.5 && b.end(i) >= raw) return b.end(i) + offset;
     return 0;
   }
 
@@ -55,7 +64,7 @@
   let lastSec = -1, lastEnd = -1, lastKnob = '';
   function update() {
     if (!video) return;
-    const t = video.currentTime || 0; const buf = bufferedEnd(); const end = total();
+    const t = curTime(); const buf = bufferedEnd(); const end = total();
     const pct = (s, x) => `${Math.round(Math.max(0, Math.min(1, (x - s.start) / (s.end - s.start || 1))) * 2000) / 20}%`;
     for (const s of segments) { setW(s.fill, '_w', pct(s, t)); setW(s.buf, '_w', pct(s, buf)); }
     const knob = `${end ? Math.round(Math.min(100, (t / end) * 100) * 20) / 20 : 0}%`;
@@ -122,19 +131,27 @@
 
   function init(vid, opts = {}) {
     video = vid; wake = opts.onWake || wake; seekEnd = opts.onSeekEnd || seekEnd;
+    getTime = opts.getTime || null; getDuration = opts.getDuration || null; onSeek = opts.onSeek || null;
     const bar = $('pl-bar'); const p = $('pl-prev');
     for (const ev of ['timeupdate', 'progress', 'seeked', 'emptied']) video.addEventListener(ev, update);
     video.addEventListener('durationchange', build);
+    const applySeek = (t, commit = false) => {
+      if (onSeek) { if (commit) onSeek(t); }
+      else video.currentTime = t;
+    };
     bar.addEventListener('pointerdown', (e) => {
       if (!total()) return;
       dragging = true; bar.classList.add('dragging'); bar.setPointerCapture(e.pointerId);
-      video.currentTime = timeAt(e).t; update(); hover(e);
+      const t = timeAt(e).t;
+      applySeek(t, false); update(); hover(e);
     });
-    bar.addEventListener('pointermove', (e) => { hover(e); if (dragging) { video.currentTime = timeAt(e).t; update(); wake(); } });
-    const stop = () => {
+    bar.addEventListener('pointermove', (e) => { hover(e); if (dragging) { applySeek(timeAt(e).t, false); update(); wake(); } });
+    const stop = (e) => {
       if (!dragging) return;
       dragging = false; bar.classList.remove('dragging'); $('pl-hover').hidden = true;
-      seekEnd(video.currentTime);
+      const target = e && typeof e.clientX === 'number' ? timeAt(e).t : curTime();
+      applySeek(target, true);
+      seekEnd(target);
     };
     bar.addEventListener('pointerup', stop);
     bar.addEventListener('pointercancel', stop);

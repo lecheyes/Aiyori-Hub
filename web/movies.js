@@ -492,6 +492,7 @@
 
   async function viewMovies(view, arg1, arg2, queryParams) {
     if (arg1 === 'library') return viewCinemaLibrary(view);
+    if (arg1 === 'plugins' && window.AiyoriPlugins) return window.AiyoriPlugins.view(view, { mode: 'cinema', queryParams });
     if (arg1 === 'addons') return window.AiyoriCinema.addons(view);
     if (arg1 === 'discover') return window.AiyoriCinema.discover(view, queryParams);
     const id = decodeURIComponent(arg2 || '');

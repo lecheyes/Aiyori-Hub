@@ -1,6 +1,6 @@
-# Aiyori Hub (`v2.2.1`)
+# Aiyori Hub (`v3.0.0`)
 
-[English](README.md) · [Changelog](CHANGELOG.md) · [Contribuir](CONTRIBUTING.md) · [Segurança](SECURITY.md)
+[English](README.md) · [Changelog](CHANGELOG.md) · [Contribuir](CONTRIBUTING.md) · [Segurança](SECURITY.md) · [Arquitetura](docs/ARCHITECTURE.md) · [Docker](docs/DOCKER.md) · [Migração](docs/MIGRATION.md)
 
 Central local **100% standalone** para assistir animes, filmes e séries e **estudar idiomas** com seus vídeos:
 biblioteca com capas e dados do AniList/TMDB, "Continuar assistindo", descoberta, downloads e um **Player de Estudo**
@@ -34,8 +34,11 @@ Tudo roda no seu PC (`http://127.0.0.1:18770`). Sem conta, sem API paga.
 5. (Opcional) Em **Configurações → Biblioteca & Rede**, adicione pastas de vídeos existentes ou configure provedores/addons.
 6. (Opcional) Para controle remoto via celular, catálogo Crunchyroll e sync SRS com o navegador, instale a extensão complementar: [lecheyes/aiyori-extension](https://github.com/lecheyes/aiyori-extension) (`v2.2.0`).
 
-## Principais Recursos (`v2.2.1`)
-- **App Desktop Nativo (Tauri v2):** instalador Windows (NSIS), sidecar Python empacotado (`--onedir`), splash com logo oficial offline, bandeja nativa, atualizador in-app com um clique (encerrando o sidecar com segurança via GitHub Releases) e instalador one-click do `aria2c`.
+## Principais Recursos (`v3.0.0`)
+- **App Desktop Nativo (Tauri v2) & Docker Headless:** builds multiplataforma para Windows (NSIS), Linux (`.AppImage`/`.deb`) e macOS (`.dmg`/`.app.tar.gz`) com sidecar Python empacotado (`--onedir`), splash com logo oficial offline, bandeja nativa, atualizador in-app com um clique (encerrando o sidecar com segurança via GitHub Releases), instalador one-click do `aria2c` e modo servidor headless via Docker (`Dockerfile` / `docker-compose.yml`).
+- **Sync AniList OAuth Bidirecional (opt-in):** atualização automática de progresso ao atingir `>= 85%` assistido, proteção contra downgrade em rewatch e fila offline com retry.
+- **Mediastream FFmpeg/HLS & fMP4 + Skip OP/ED & Fillers:** streaming sob demanda com legendas `.ass`/`.srt` separadas (sem burn-in, preservando Modo Estudo/Spoiler), Skip OP/ED local via AniSkip + capítulos MKV (`Shift+S`) e selos Filler/Recap via Jikan.
+- **Aba Plugins Unificada (`#/plugins` e `#/movies/plugins`):** gerenciamento centralizado de indexadores declarativos de Anime e addons Stremio.
 - **Controle Remoto Mobile (`#/remote`) & Integração Web:** streaming WebRTC até `1080p`, Catálogo Crunchyroll (*Continuar*, *Minha Lista*, **Explorar** com *Populares*, *Novos*, *Simulcast*, gêneros e *Carregar mais*, *Busca*, *Temporadas/Episódios*), troca de idioma de áudio/legenda/IA em reprodução, **Skip Intro** com fallback `+1:30` via Bitmovin, Drawer de Controle da Extensão (`ext_state` sanitizado), Modo Estudo com Spoiler estritamente na pausa (`0px` layout shift) e **Sync SRS bidirecional** (`POST /api/srs/sync`).
 - **Busca com Autocomplete:** sugestões instantâneas isoladas por modo (Animes via AniList / Cinema via TMDB e addons), com proteção contra respostas fora de ordem (`AbortController`) e navegação por teclado.
 - **IA Local (Ollama / OpenAI-compatible):** suporte a modelos locais além dos planos gratuitos em nuvem.
