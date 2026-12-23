@@ -1665,7 +1665,7 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
             paths = cfg["library"]["paths"]
             if paths:
                 cand = Path(paths[0])
-                stale_appdata = "appdata\\local\\aiyorihub" in str(cand).lower() and not cand.exists()
+                stale_appdata = "appdata/local/aiyorihub" in str(cand).replace("\\", "/").lower() and not cand.exists()
                 too_long = platform_os.is_windows() and len(str(cand)) > 160
                 if stale_appdata or too_long:
                     root = cfgmod.default_downloads_dir()

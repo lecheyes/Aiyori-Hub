@@ -532,9 +532,115 @@ function createCarousel(track, opts = {}) {
   return { wrap, sync };
 }
 
+function isTauriDesktop(win = window) {
+  if (!win || !win.location) return false;
+  const proto = String(win.location.protocol || '');
+  const host = String(win.location.hostname || '').toLowerCase();
+  const isLocal = proto === 'tauri:' || host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]' || host === 'tauri.localhost';
+  if (!isLocal) return false;
+  return Boolean(
+    (win.__TAURI__ && win.__TAURI__.core && typeof win.__TAURI__.core.invoke === 'function')
+    || (win.__TAURI_INTERNALS__ && typeof win.__TAURI_INTERNALS__.invoke === 'function')
+  );
+}
+
+function getTauriInvoke(win = window) {
+  if (!win) return null;
+  if (win.__TAURI__ && win.__TAURI__.core && typeof win.__TAURI__.core.invoke === 'function') {
+    return win.__TAURI__.core.invoke;
+  }
+  if (win.__TAURI_INTERNALS__ && typeof win.__TAURI_INTERNALS__.invoke === 'function') {
+    return win.__TAURI_INTERNALS__.invoke;
+  }
+  return null;
+}
+
+function isExternalHttpUrl(raw, win = window) {
+  if (!raw || !win || !win.location) return null;
+  try {
+    const parsed = new URL(raw, win.location.href);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.origin === win.location.origin) return null;
+    const host = String(parsed.hostname || '').toLowerCase();
+    if (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]' || host === 'tauri.localhost') {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function openExternalUrl(raw, win = window) {
+  const parsed = isExternalHttpUrl(raw, win);
+  if (!parsed) return false;
+  if (isTauriDesktop(win)) {
+    const invoke = getTauriInvoke(win);
+    if (invoke) {
+      Promise.resolve(invoke('open_external_url', { url: parsed.href })).catch(() => {});
+    }
+  } else {
+    win.open(parsed.href, '_blank', 'noopener,noreferrer');
+  }
+  return true;
+}
+
+function isEditableContextTarget(el) {
+  if (!el || typeof el.closest !== 'function') return false;
+  if (el.closest('a[href]')) return false;
+  if (el.closest('textarea')) return true;
+  const input = el.closest('input');
+  if (input) {
+    const type = String(input.getAttribute('type') || 'text').toLowerCase();
+    const nonText = new Set(['button', 'checkbox', 'radio', 'range', 'file', 'submit', 'reset', 'color', 'image', 'hidden']);
+    return !nonText.has(type);
+  }
+  return Boolean(el.closest('[contenteditable=""], [contenteditable="true"]'));
+}
+
+function initDesktopShell() {
+  if (!isTauriDesktop(window)) return;
+  const handleExternalClick = (e) => {
+    const target = e.target;
+    if (!target || typeof target.closest !== 'function') return;
+    const link = target.closest('a[href]');
+    if (!link) return;
+    const href = link.getAttribute('href');
+    if (!isExternalHttpUrl(href)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openExternalUrl(href);
+  };
+  document.addEventListener('click', (e) => {
+    if (e.button === 0) handleExternalClick(e);
+  }, true);
+  document.addEventListener('auxclick', (e) => {
+    if (e.button === 1) handleExternalClick(e);
+  }, true);
+  document.addEventListener('contextmenu', (e) => {
+    if (!isEditableContextTarget(e.target)) e.preventDefault();
+  });
+  window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const k = String(e.key || '').toLowerCase();
+      if (k === 's' || k === 'p' || k === 'u' || k === 'j' || k === 'h') {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }
+  }, true);
+  const blockDrop = (e) => {
+    const target = e.target;
+    if (target && typeof target.closest === 'function' && target.closest('input[type="file"], [data-allow-drop]')) return;
+    e.preventDefault();
+  };
+  window.addEventListener('dragover', blockDrop);
+  window.addEventListener('drop', blockDrop);
+}
+
 /** Abre a obra no Hub; obras que não são anime (mangá/novel) abrem no AniList, em outra aba. */
 function openCard(m, extra) {
-  if (extra.external) window.open(extra.external, '_blank', 'noopener,noreferrer');
+  if (extra.external) openExternalUrl(extra.external);
   else go(`#/media/${m.id}`);
 }
 
@@ -1618,6 +1724,7 @@ function closeMore() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  initDesktopShell();
   // troca de idioma da interface: re-renderiza a tela atual e o status do motor
   window.AiyoriI18n.onChange(() => { refreshStatus().catch(() => {}); route(); });
   const searchIn = document.getElementById('search-input');
@@ -1724,6 +1831,6 @@ document.addEventListener('DOMContentLoaded', () => {
   visibleInterval(poll, 30000);
 });
 
-window.AiyoriHub = { LANGS, scan, refresh: route, api, h, put, toast, title, cover, go, setBackdrop, fadeImg, animateIn, viewScope, fmtTime, speak, hideAnimated, showAnimated, reducedMotion, hasLocalEpisode, openPlayer, createCarousel, svgIcon, speakSvgIcon, setRemoteActive, FILTER_ICONS, setDiscoverLiveSearch: (fn) => { discoverLiveSearch = fn; } };
+window.AiyoriHub = { LANGS, scan, refresh: route, api, h, put, toast, title, cover, go, setBackdrop, fadeImg, animateIn, viewScope, fmtTime, speak, hideAnimated, showAnimated, reducedMotion, hasLocalEpisode, openPlayer, openExternalUrl, createCarousel, svgIcon, speakSvgIcon, setRemoteActive, FILTER_ICONS, setDiscoverLiveSearch: (fn) => { discoverLiveSearch = fn; } };
 
 

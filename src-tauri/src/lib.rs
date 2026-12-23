@@ -1,5 +1,7 @@
 //! Aiyori Hub Tauri v2 desktop shell entry point.
 
+mod audio_identity;
+mod shell;
 mod sidecar;
 mod tray;
 mod updater;
@@ -7,19 +9,23 @@ mod win_job;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use tauri::webview::{NewWindowResponse, WebviewWindowBuilder};
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
+use tauri_plugin_opener::OpenerExt;
 use url::Url;
 
+use crate::audio_identity::AudioIdentityGuard;
 use crate::sidecar::SidecarManager;
 
 pub struct AppState {
     pub sidecar: Arc<SidecarManager>,
     pub quitting: Arc<AtomicBool>,
     pub updating: Arc<AtomicBool>,
+    pub audio_identity: Mutex<Option<AudioIdentityGuard>>,
 }
 
 fn collect_search_dirs() -> Vec<PathBuf> {
@@ -56,6 +62,7 @@ pub fn run() {
         sidecar: Arc::clone(&sidecar_mgr),
         quitting: Arc::clone(&quitting),
         updating: Arc::clone(&updating),
+        audio_identity: Mutex::new(None),
     };
 
     let setup_sidecar = Arc::clone(&sidecar_mgr);
@@ -74,19 +81,47 @@ pub fn run() {
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             updater::check_app_update,
-            updater::install_app_update
+            updater::install_app_update,
+            shell::open_external_url
         ])
         .setup(move |app| {
             let quit_flag = Arc::clone(&setup_quitting);
             let quit_sidecar = Arc::clone(&setup_sidecar);
             let on_quit: Arc<dyn Fn(&AppHandle) + Send + Sync> = Arc::new(move |handle| {
                 quit_flag.store(true, Ordering::SeqCst);
+                if let Ok(mut guard) = handle.state::<AppState>().audio_identity.lock() {
+                    if let Some(mut audio) = guard.take() {
+                        audio.shutdown();
+                    }
+                }
                 quit_sidecar.shutdown();
                 handle.exit(0);
             });
 
-            if let Some(main_win) = app.get_webview_window("main") {
+            if let Ok(mut guard) = app.state::<AppState>().audio_identity.lock() {
+                *guard = Some(AudioIdentityGuard::start());
+            }
+
+            let main_win = if let Some(existing) = app.get_webview_window("main") {
+                Some(existing)
+            } else if let Some(win_cfg) = app.config().app.windows.first() {
+                let new_win_handle = app.handle().clone();
+                WebviewWindowBuilder::from_config(app, win_cfg)?
+                    .on_new_window(move |url, _features| {
+                        if shell::validate_external_url(url.as_str()).is_ok() {
+                            let _ = new_win_handle.opener().open_url(url.as_str(), None::<&str>);
+                        }
+                        NewWindowResponse::Deny
+                    })
+                    .build()
+                    .ok()
+            } else {
+                None
+            };
+
+            if let Some(main_win) = main_win {
                 win_job::apply_dark_titlebar(&main_win);
+                shell::configure_desktop_webview(&main_win);
 
                 if let Ok(label_js) = serde_json::to_string(strings.starting_label) {
                     let _ = main_win.eval(&format!(
@@ -191,6 +226,11 @@ pub fn run() {
                 }
             }
             RunEvent::Exit => {
+                if let Ok(mut guard) = state.audio_identity.lock() {
+                    if let Some(mut audio) = guard.take() {
+                        audio.shutdown();
+                    }
+                }
                 state.sidecar.shutdown();
             }
             _ => {}

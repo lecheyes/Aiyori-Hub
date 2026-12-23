@@ -607,7 +607,7 @@
     const cueMainEl = h('p', { class: 'rm-cue-main', hidden: true });
     const cueSubEl = h('p', { class: 'rm-cue-sub', hidden: true });
     const stageEmptyEl = h('p', { class: 'rm-stage-empty', text: T('rem.sub_empty') });
-    const subOverlayEl = h('div', { class: 'rm-sub-overlay' }, cueMainEl, cueSubEl, stageEmptyEl);
+    const subOverlayEl = h('div', { class: 'rm-sub-overlay is-empty' }, cueMainEl, cueSubEl, stageEmptyEl);
 
     // ---------- Player WebRTC ao vivo (Fase 4) ----------
     const videoEl = h('video', { class: 'rm-video', playsinline: true, autoplay: true });
@@ -1852,7 +1852,9 @@
         return;
       }
 
-      if (!cue) {
+      const orig = cue && cue.orig ? String(cue.orig).trim() : '';
+      const tr = cue && cue.tr ? String(cue.tr).trim() : '';
+      if (!cue || (!orig && !tr)) {
         cueMainEl.classList.remove('is-spoiler', 'is-revealed', 'is-translating');
         cueSubEl.classList.remove('is-spoiler', 'is-revealed', 'is-translating');
         cueMainEl.hidden = true;
@@ -1865,8 +1867,6 @@
 
       stageEmptyEl.hidden = true;
       subOverlayEl.classList.remove('is-empty');
-      const orig = cue.orig || '';
-      const tr = cue.tr || '';
       const studyLang = sub.srcLang || 'ja';
       let trTargetEl = null;
       let translating = false;

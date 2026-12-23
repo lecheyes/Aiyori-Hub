@@ -67,3 +67,31 @@ jobs:
       - name: Main hub test suite
         shell: bash
         run: python -W default tests/test_hub.py
+
+  tauri-rust:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Prepare sidecar resource placeholder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "src-tauri/resources/sidecar" | Out-Null
+          if (-not (Get-ChildItem -Path "src-tauri/resources/sidecar" -Force -ErrorAction SilentlyContinue)) {
+            Set-Content -Path "src-tauri/resources/sidecar/.ci-placeholder" -Value "placeholder" -Encoding UTF8
+          }
+
+      - name: Check and test Tauri Rust crate
+        shell: pwsh
+        run: |
+          cargo check --manifest-path src-tauri/Cargo.toml
+          cargo test --manifest-path src-tauri/Cargo.toml

@@ -274,7 +274,7 @@ test('módulos em web/modules/, precache SW r4 e botão de diagnóstico i18n', (
   const html = fs.readFileSync(path.join(WEB_DIR, 'index.html'), 'utf8');
   const settingsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'settings-view.js'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r25'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r26'/);
   assert.match(swSrc, /const\s+OFF\s*=\s*'aiyori-offline-v1'/);
 
   const moduleFiles = listJsFiles(path.join(WEB_DIR, 'modules')).map((f) => `/modules/${f}`);
@@ -812,4 +812,34 @@ test('Tauri splash: usa logo oficial offline (logo.png) em vez do triângulo SVG
   assert.equal(splashHtml.includes('M32 16 L48 44 L16 44 Z'), false, 'splash não deve conter triângulo SVG genérico');
   assert.equal(fs.existsSync(splashLogo), true, 'src-tauri/splash/logo.png deve existir');
   assert.equal(fs.readFileSync(splashLogo).equals(fs.readFileSync(webLogo)), true, 'splash/logo.png deve ser idêntico a web/logo.png');
+});
+
+test('desktop shell: delegação de links externos, contextmenu, atalhos de browser e drag-and-drop no Tauri', () => {
+  const appSrc = fs.readFileSync(path.join(WEB_DIR, 'app.js'), 'utf8');
+  const swSrc = fs.readFileSync(path.join(WEB_DIR, 'sw.js'), 'utf8');
+
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r26'/);
+  assert.match(appSrc, /function\s+isTauriDesktop\(/);
+  assert.match(appSrc, /function\s+isExternalHttpUrl\(/);
+  assert.match(appSrc, /function\s+openExternalUrl\(/);
+  assert.match(appSrc, /invoke\('open_external_url',\s*\{\s*url:\s*parsed\.href\s*\}\)/);
+  assert.match(appSrc, /function\s+isEditableContextTarget\(/);
+  assert.match(appSrc, /addEventListener\('auxclick'/);
+  assert.match(appSrc, /addEventListener\('contextmenu'/);
+  assert.match(appSrc, /k === 's' \|\| k === 'p' \|\| k === 'u' \|\| k === 'j' \|\| k === 'h'/);
+  assert.match(appSrc, /addEventListener\('dragover',\s*blockDrop\)/);
+  assert.match(appSrc, /addEventListener\('drop',\s*blockDrop\)/);
+  assert.match(appSrc, /if\s*\(extra\.external\)\s*openExternalUrl\(extra\.external\);/);
+  assert.match(appSrc, /initDesktopShell\(\);/);
+  assert.match(appSrc, /openExternalUrl,\s*createCarousel/);
+});
+
+test('remote subtitle overlay: não renderiza rem.sub_ready_gap nem pílula vazia entre falas', () => {
+  const remoteSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'remote-view.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(WEB_DIR, 'styles.css'), 'utf8');
+
+  assert.equal(remoteSrc.includes('sub_ready_gap'), false, 'remote-view.js não deve renderizar rem.sub_ready_gap');
+  assert.match(remoteSrc, /class:\s*'rm-sub-overlay is-empty'/);
+  assert.match(remoteSrc, /if\s*\(!cue\s*\|\|\s*\(!orig\s*&&\s*!tr\)\)\s*\{[\s\S]*?stageEmptyEl\.textContent\s*=\s*'';[\s\S]*?stageEmptyEl\.hidden\s*=\s*true;[\s\S]*?subOverlayEl\.classList\.add\('is-empty'\);/);
+  assert.match(cssSrc, /\.rm-stage\.is-video\s+\.rm-sub-overlay\.is-empty\s*\{[^}]*opacity:\s*0;[^}]*visibility:\s*hidden;[^}]*pointer-events:\s*none;/);
 });

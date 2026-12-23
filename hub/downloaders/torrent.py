@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from pathlib import Path, PureWindowsPath
 from typing import Callable
 from urllib.parse import urljoin, urlsplit
@@ -21,7 +22,7 @@ MAX_TORRENT = 10 << 20
 MAX_REDIRECTS = 3
 TIMEOUT = httpx.Timeout(20.0, connect=10.0)
 HEADERS = {"User-Agent": "AiyoriHub/1.0", "Accept": "application/x-bittorrent, */*"}
-MAX_PATH = 259 if os.name == "nt" else 4000
+MAX_PATH = 259
 CONTROL_SUFFIX = len(".aria2")
 
 # códigos de saída do aria2c (manual, seção EXIT STATUS)
@@ -54,6 +55,7 @@ def describe_aria2(st: dict, dest_dir: str = "") -> str:
     for variant in (d, d.replace("\\", "/")):
         if variant:
             detail = detail.replace(variant, "<pasta>")
+    detail = re.sub(r"(?<![:\w])/(?:[^\s,;'\"()]+/)+[^\s,;'\"()]*", "<pasta>", detail)
     if ":/" in detail.replace("://", "") or ":\\" in detail:   # sobrou algum caminho local
         detail = detail.split(",")[0].split(":")[0]
     text = ARIA2_ERRORS.get(code, "O aria2c não conseguiu concluir o download")
