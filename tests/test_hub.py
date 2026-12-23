@@ -3868,7 +3868,8 @@ class TestV1ReleaseFeatures(unittest.TestCase):
         # 1. user_data_dir em modo frozen sem AIYORI_HUB_DATA aponta para %LocalAppData%\AiyoriHub\data
         fake_local = TMP / "localappdata"
         with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(fake_local)}, clear=False), \
-             mock.patch.object(sys, "frozen", True, create=True):
+             mock.patch.object(sys, "frozen", True, create=True), \
+             mock.patch.object(pathmod.platform_os, "is_windows", return_value=True):
             old_env = os.environ.pop("AIYORI_HUB_DATA", None)
             try:
                 self.assertEqual(pathmod.user_data_dir(), fake_local / "AiyoriHub" / "data")
