@@ -4,6 +4,16 @@ All notable changes to **Aiyori Hub** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.1] - 2026-12-23
+
+### Fixed
+- **Desktop external links:** External `http`/`https` links inside the Tauri desktop app now open directly in the system default browser.
+- **Native desktop shell polish:** Blocked browser context menus (outside editable inputs) and browser-only shortcuts (`Ctrl+S`/`P`/`U`/`J`/`H`) in Tauri desktop mode.
+- **Windows Volume Mixer identity:** Audio sessions from Aiyori's WebView2 subprocesses are now identified as **Aiyori Hub** via WASAPI.
+- **Mobile Remote subtitle overlay:** Removed the distracting `"No speech right now"` pill flashing between subtitle cues in `#/remote` fullscreen/stream overlay.
+- **Cross-platform CI & Rust checks:** Fixed cross-platform CI test failures on `windows-latest` and `ubuntu-latest` and added a `tauri-rust` CI job.
+- **Auto-updater NSIS filename normalization:** Normalized NSIS installer filenames (`Aiyori.Hub_...`) in `release.yml` so `latest.json` never produces `404 Not Found` on in-app auto-updates.
+
 ## [2.2.0] - 2026-12-22
 
 ### Added

@@ -1,4 +1,4 @@
-# Aiyori Hub (`v2.2.0`)
+# Aiyori Hub (`v2.2.1`)
 
 [English](README.md) · [Changelog](CHANGELOG.md) · [Contribuir](CONTRIBUTING.md) · [Segurança](SECURITY.md)
 
@@ -34,7 +34,7 @@ Tudo roda no seu PC (`http://127.0.0.1:18770`). Sem conta, sem API paga.
 5. (Opcional) Em **Configurações → Biblioteca & Rede**, adicione pastas de vídeos existentes ou configure provedores/addons.
 6. (Opcional) Para controle remoto via celular, catálogo Crunchyroll e sync SRS com o navegador, instale a extensão complementar: [lecheyes/aiyori-extension](https://github.com/lecheyes/aiyori-extension) (`v2.2.0`).
 
-## Principais Recursos (`v2.2.0`)
+## Principais Recursos (`v2.2.1`)
 - **App Desktop Nativo (Tauri v2):** instalador Windows (NSIS), sidecar Python empacotado (`--onedir`), splash com logo oficial offline, bandeja nativa, atualizador in-app com um clique (encerrando o sidecar com segurança via GitHub Releases) e instalador one-click do `aria2c`.
 - **Controle Remoto Mobile (`#/remote`) & Integração Web:** streaming WebRTC até `1080p`, Catálogo Crunchyroll (*Continuar*, *Minha Lista*, **Explorar** com *Populares*, *Novos*, *Simulcast*, gêneros e *Carregar mais*, *Busca*, *Temporadas/Episódios*), troca de idioma de áudio/legenda/IA em reprodução, **Skip Intro** com fallback `+1:30` via Bitmovin, Drawer de Controle da Extensão (`ext_state` sanitizado), Modo Estudo com Spoiler estritamente na pausa (`0px` layout shift) e **Sync SRS bidirecional** (`POST /api/srs/sync`).
 - **Busca com Autocomplete:** sugestões instantâneas isoladas por modo (Animes via AniList / Cinema via TMDB e addons), com proteção contra respostas fora de ordem (`AbortController`) e navegação por teclado.

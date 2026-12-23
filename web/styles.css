@@ -2370,7 +2370,7 @@ body.rm-fs-lock { overflow: hidden; }
   border: 1px solid rgba(var(--on-image-rgb), .12); backdrop-filter: blur(6px);
   color: var(--on-image); gap: 4px;
   transition: bottom var(--dur-2) var(--ease), opacity var(--dur-2) var(--ease); }
-.rm-stage.is-video .rm-sub-overlay.is-empty { opacity: 0; pointer-events: none; }
+.rm-stage.is-video .rm-sub-overlay.is-empty { opacity: 0; visibility: hidden; pointer-events: none; }
 .rm-stage.is-video .rm-cue-main { color: var(--on-image); font-size: clamp(1.06rem, 4.1vw, 1.32rem);
   text-shadow: 0 1px 3px rgba(var(--scrim-rgb), .92), 0 0 8px rgba(var(--scrim-rgb), .65); }
 .rm-stage.is-video .rm-cue-sub { color: var(--on-image-2); font-size: clamp(.8rem, 2.9vw, .92rem);

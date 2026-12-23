@@ -113,7 +113,7 @@ impl Drop for UpdateLockGuard {
     }
 }
 
-fn ensure_loopback_caller(webview: &Webview) -> Result<(), String> {
+pub(crate) fn ensure_loopback_caller(webview: &Webview) -> Result<(), String> {
     let url = webview
         .url()
         .map_err(|err| format!("Unable to verify caller origin: {err}"))?;
