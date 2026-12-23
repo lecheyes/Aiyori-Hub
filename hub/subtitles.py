@@ -38,7 +38,7 @@ JIMAKU_API = "https://jimaku.cc/api"
 PROVIDERS = {
     "opensubtitles": {"label": "OpenSubtitles", "key": "opensubtitles_key"},
     "subdl": {"label": "SubDL", "key": "subdl_key"},
-    "jimaku": {"label": "Jimaku (japonês)", "key": "jimaku_key"},
+    "jimaku": {"label": "Jimaku (Japanese)", "key": "jimaku_key"},
 }
 SUBDL_LANGS = {"pt-BR": "BR_PT", "en": "EN", "es": "ES", "ja": "JA", "fr": "FR", "de": "DE", "it": "IT",
                "ko": "KO", "zh-CN": "ZH", "ru": "RU"}

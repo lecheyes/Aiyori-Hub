@@ -68,9 +68,35 @@
     return T('plg.health_unknown');
   };
 
+  const hasKey = (k) => {
+    const out = T(k);
+    return Boolean(out && out !== k);
+  };
+
+  const itemName = (item) => {
+    const k = `plg.tpl.${item.id}.name`;
+    return hasKey(k) ? T(k) : item.name;
+  };
+
+  const itemDesc = (item) => {
+    const k = `plg.tpl.${item.id}.desc`;
+    return hasKey(k) ? T(k) : (item.description || '');
+  };
+
+  const isTemplateItem = (item) => Boolean(item && (item.is_template || (item.host && String(item.host).toLowerCase().endsWith('.example'))));
+
+  const localizePluginError = (raw, code = '') => {
+    const msg = String(raw || '').trim();
+    if (code === 'url_blocked' || /URL bloqueada/i.test(msg)) return T('plg.err_url_blocked');
+    if (code === 'url_missing' || /URL ausente/i.test(msg)) return T('plg.err_url_missing');
+    if (code === 'http_error' && /^HTTP\s+\d+/.test(msg)) return msg;
+    if (/\.example\b/i.test(msg)) return T('plg.err_example_url');
+    return msg || T('plg.health_err');
+  };
+
   function matchesQuery(item, q) {
     if (!q) return true;
-    const hay = [item.name, item.id, item.description, item.host, item.adapter, ...(item.tags || [])]
+    const hay = [itemName(item), item.name, item.id, itemDesc(item), item.description, item.host, item.adapter, ...(item.tags || [])]
       .filter(Boolean).join(' ').toLowerCase();
     return hay.includes(q);
   }
@@ -275,8 +301,11 @@
       item.nsfw ? h('span', { class: 'plg-pill warn', text: 'NSFW' }) : null);
 
     const renderCatalogCard = (item) => {
+      const tpl = isTemplateItem(item);
+      const dispName = itemName(item);
+      const dispDesc = itemDesc(item);
       let actionEl;
-      if (item.installed && item.update_available) {
+      if (item.installed && item.update_available && !tpl) {
         actionEl = h('button', {
           type: 'button',
           class: 'btn primary plg-btn-sm',
@@ -291,14 +320,22 @@
               toast(T('plg.updated_toast', { name: r.plugin.name, v: r.version }), 'ok');
               await loadAll();
             } catch (err) {
-              toast(err.message, 'bad');
+              toast(localizePluginError(err.message), 'bad');
               btn.disabled = false;
               btn.textContent = T('plg.update');
             }
           },
         });
-      } else if (item.installed) {
+      } else if (item.installed && !tpl) {
         actionEl = h('span', { class: 'plg-installed-pill', text: T('plg.installed') });
+      } else if (tpl) {
+        actionEl = h('button', {
+          type: 'button',
+          class: 'btn primary plg-btn-sm plg-config-btn',
+          disabled: !isLocal ? true : null,
+          text: T('plg.configure'),
+          onclick: () => openTemplateConfigDialog(item),
+        });
       } else {
         actionEl = h('button', {
           type: 'button',
@@ -317,7 +354,7 @@
               toast(T('plg.installed_toast', { name: r.plugin.name }), 'ok');
               await loadAll();
             } catch (err) {
-              toast(err.message, 'bad');
+              toast(localizePluginError(err.message), 'bad');
               btn.disabled = false;
               btn.textContent = T('plg.install');
             }
@@ -325,17 +362,23 @@
         });
       }
 
+      const originText = tpl
+        ? `${sourceLabel(item)} · ${T('plg.template_tag')}`
+        : `${sourceLabel(item)}${item.host ? ` · ${item.host}` : ''}`;
+
       return h('article', { class: 'plg-card glass', 'data-plugin-id': item.id },
         h('div', { class: 'plg-card-top' },
           h('div', { class: 'plg-card-title-wrap' },
-            h('h3', { class: 'plg-card-title', text: item.name }),
-            h('span', { class: 'plg-origin', text: `${sourceLabel(item)}${item.host ? ` · ${item.host}` : ''}` })),
+            h('h3', { class: 'plg-card-title', text: dispName }),
+            h('span', { class: 'plg-origin', text: originText })),
           actionEl),
-        item.description ? h('p', { class: 'plg-card-desc', text: item.description }) : null,
-        renderBadges(item));
+        renderBadges(item),
+        dispDesc ? h('p', { class: 'plg-card-desc', text: dispDesc }) : null);
     };
 
-    const renderInstalledCard = (p) => {
+    const renderInstalledCard = (p, idx, totalCount) => {
+      const dispName = itemName(p);
+      const dispDesc = itemDesc(p);
       const meta = state.healthMeta.get(p.id) || {};
       const status = meta.status || p.health_status || 'unknown';
       const healthDot = h('span', { class: `plg-health-dot ${status}`, 'aria-hidden': 'true' });
@@ -345,7 +388,7 @@
       const toggle = h('input', {
         type: 'checkbox',
         role: 'switch',
-        'aria-label': `${T('plg.enable')}: ${p.name}`,
+        'aria-label': `${T('plg.enable')}: ${dispName}`,
         disabled: !isLocal ? true : null,
       });
       toggle.checked = Boolean(p.enabled);
@@ -359,14 +402,34 @@
           });
           p.enabled = r.plugin.enabled;
           card.classList.toggle('off', !p.enabled);
-          toast(T(p.enabled ? 'plg.enabled_toast' : 'plg.disabled_toast', { name: p.name }), 'ok');
+          toast(T(p.enabled ? 'plg.enabled_toast' : 'plg.disabled_toast', { name: dispName }), 'ok');
           await loadAll();
         } catch (err) {
           toggle.checked = !want;
-          toast(err.message, 'bad');
+          toast(localizePluginError(err.message), 'bad');
         } finally {
           if (isLocal) toggle.disabled = false;
         }
+      });
+
+      const moveBtn = (dir, label, arrow) => h('button', {
+        type: 'button',
+        class: 'btn ghost plg-btn-sm plg-btn-ico',
+        disabled: (!isLocal || (dir < 0 && idx === 0) || (dir > 0 && idx >= totalCount - 1)) ? true : null,
+        title: label,
+        'aria-label': `${label}: ${dispName}`,
+        text: arrow,
+        onclick: async () => {
+          try {
+            await api(`/api/plugins/${encodeURIComponent(p.id)}/reorder`, {
+              method: 'POST',
+              body: { direction: dir, scope: state.scope },
+            });
+            await loadAll();
+          } catch (err) {
+            toast(localizePluginError(err.message), 'bad');
+          }
+        },
       });
 
       const testBtn = h('button', {
@@ -386,19 +449,37 @@
           p.health_status = r.status;
           healthDot.className = `plg-health-dot ${r.status}`;
           healthText.textContent = healthLabel(r.status, r.latency_ms);
-          feedback.hidden = false;
-          feedback.className = `plg-feedback ${r.ok ? 'ok' : 'bad'}`;
-          feedback.textContent = r.ok
-            ? T('plg.health_ok_ms', { ms: r.latency_ms })
-            : `${T('plg.health_err')}${r.error ? `: ${r.error}` : ''}`;
+          if (!r.ok && r.error) {
+            feedback.hidden = false;
+            feedback.className = 'plg-feedback bad';
+            feedback.textContent = localizePluginError(r.error, r.error_code);
+          } else {
+            feedback.hidden = true;
+          }
         } catch (err) {
           feedback.hidden = false;
           feedback.className = 'plg-feedback bad';
-          feedback.textContent = err.message;
+          feedback.textContent = localizePluginError(err.message);
         } finally {
           if (isLocal) testBtn.disabled = false;
           testBtn.textContent = T('plg.test_conn');
         }
+      });
+
+      const testSearchBtn = p.can_test_search ? h('button', {
+        type: 'button',
+        class: 'btn ghost plg-btn-sm',
+        disabled: !isLocal ? true : null,
+        text: T('plg.test_search'),
+        onclick: () => openTestSearchDialog(p),
+      }) : null;
+
+      const editBtn = h('button', {
+        type: 'button',
+        class: 'btn ghost plg-btn-sm',
+        disabled: !isLocal ? true : null,
+        text: T('plg.edit_json'),
+        onclick: () => openEditJsonDialog(p),
       });
 
       const updateBtn = p.has_manifest_url ? h('button', {
@@ -415,7 +496,7 @@
             toast(T(r.updated ? 'plg.updated_toast' : 'plg.up_to_date', { name: r.plugin.name, v: r.version }), 'ok');
             await loadAll();
           } catch (err) {
-            toast(err.message, 'bad');
+            toast(localizePluginError(err.message), 'bad');
           } finally {
             if (isLocal) btn.disabled = false;
             btn.textContent = T('plg.update');
@@ -447,27 +528,33 @@
         try {
           await api(`/api/plugins/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
           state.healthMeta.delete(p.id);
-          toast(T('plg.removed_toast', { name: p.name }), 'ok');
+          toast(T('plg.removed_toast', { name: dispName }), 'ok');
           await loadAll();
         } catch (err) {
-          toast(err.message, 'bad');
+          toast(localizePluginError(err.message), 'bad');
           if (isLocal) removeBtn.disabled = false;
         }
       });
 
+      const orderBtns = totalCount > 1
+        ? h('div', { class: 'plg-order-btns' },
+          moveBtn(-1, T('plg.move_up'), '↑'),
+          moveBtn(1, T('plg.move_down'), '↓'))
+        : null;
+
       put(card,
         h('div', { class: 'plg-card-top' },
           h('div', { class: 'plg-card-title-wrap' },
-            h('h3', { class: 'plg-card-title', text: p.name }),
+            h('h3', { class: 'plg-card-title', text: dispName }),
             h('span', { class: 'plg-origin', text: `${sourceLabel(p)}${p.host ? ` · ${p.host}` : ''}` })),
           h('label', { class: 'switch-row plg-switch', title: T('plg.enable') },
             toggle,
             h('span', { class: 'switch', 'aria-hidden': 'true' }))),
-        p.description ? h('p', { class: 'plg-card-desc', text: p.description }) : null,
         renderBadges(p),
+        dispDesc ? h('p', { class: 'plg-card-desc', text: dispDesc }) : null,
         h('div', { class: 'plg-inst-foot' },
           h('div', { class: 'plg-health' }, healthDot, healthText),
-          h('div', { class: 'plg-inst-acts' }, testBtn, updateBtn, removeBtn)),
+          h('div', { class: 'plg-inst-acts' }, orderBtns, testBtn, testSearchBtn, editBtn, updateBtn, removeBtn)),
         feedback);
       return card;
     };
@@ -475,20 +562,240 @@
     const render = () => {
       const filteredCat = state.catalog.filter((it) => matchesScope(it.scope, state.scope) && matchesQuery(it, state.q));
       const filteredInst = state.installed.filter((p) => matchesScope(p.scope, state.scope) && matchesQuery(p, state.q));
+      const scopedInstAll = state.installed.filter((p) => matchesScope(p.scope, state.scope));
+      const scopedEnabled = scopedInstAll.filter((p) => p.enabled).length;
 
       installedCount.textContent = String(filteredInst.length);
       put(summaryEl,
-        h('span', { class: 'plg-stat', text: T('plg.summary_total', { n: state.summary.total }) }),
-        h('span', { class: 'plg-stat', text: T('plg.summary_enabled', { n: state.summary.enabled }) }));
+        h('span', { class: 'plg-stat', text: T('plg.summary_total', { n: scopedInstAll.length }) }),
+        h('span', { class: 'plg-stat', text: T('plg.summary_enabled', { n: scopedEnabled }) }));
 
       put(catPane, filteredCat.length
         ? h('div', { class: 'plg-grid' }, filteredCat.map(renderCatalogCard))
         : h('div', { class: 'empty glass', text: T('plg.empty_catalog') }));
 
       put(instPane, filteredInst.length
-        ? h('div', { class: 'plg-grid' }, filteredInst.map(renderInstalledCard))
+        ? h('div', { class: 'plg-grid' }, filteredInst.map((p, i) => renderInstalledCard(p, i, filteredInst.length)))
         : h('div', { class: 'empty glass', text: T('plg.empty_installed') }));
     };
+
+    // ---- modal: configurar template manual (sem instalar .example) ----
+    function openTemplateConfigDialog(item) {
+      const nameIn = h('input', {
+        type: 'text',
+        id: 'plg-tpl-name',
+        value: itemName(item),
+        autocomplete: 'off',
+      });
+      const urlPlaceholder = item.search_template || item.base_url || 'https://…';
+      const urlIn = h('input', {
+        type: 'url',
+        id: 'plg-tpl-url',
+        placeholder: urlPlaceholder,
+        autocomplete: 'off',
+        spellcheck: 'false',
+      });
+      const catIn = item.adapter !== 'stremio' ? h('input', {
+        type: 'text',
+        id: 'plg-tpl-cats',
+        value: item.categories || '',
+        placeholder: '1_2 / 5070',
+        autocomplete: 'off',
+      }) : null;
+      const keyIn = h('input', {
+        type: 'password',
+        id: 'plg-tpl-apikey',
+        name: 'aiyori-tpl-apikey',
+        autocomplete: 'new-password',
+        placeholder: T('plg.apikey_ph'),
+      });
+      const msg = h('p', { class: 'plg-feedback', role: 'status', 'aria-live': 'polite', hidden: true });
+      const submitBtn = h('button', { class: 'btn primary', type: 'submit', text: T('plg.save_install') });
+      const cancelBtn = h('button', { class: 'btn ghost', type: 'button', text: T('common.close') });
+
+      const form = h('form', { class: 'dlg plg-dlg-body' },
+        h('h3', { text: `${T('plg.configure')}: ${itemName(item)}` }),
+        h('p', { class: 'muted', text: T('plg.tpl_help') }),
+        h('div', { class: 'field' }, h('label', { for: 'plg-tpl-name', text: T('plg.tpl_name_label') }), nameIn),
+        h('div', { class: 'field' }, h('label', { for: 'plg-tpl-url', text: T('plg.tpl_url_label') }), urlIn),
+        catIn ? h('div', { class: 'field' }, h('label', { for: 'plg-tpl-cats', text: T('plg.tpl_cats_label') }), catIn) : null,
+        h('div', { class: 'field' }, h('label', { for: 'plg-tpl-apikey', text: T('plg.apikey_label') }), keyIn),
+        msg,
+        h('div', { class: 'dlg-actions' }, cancelBtn, submitBtn));
+
+      const dlg = h('dialog', { class: 'glass plg-dialog', id: 'plg-tpl-dlg' }, form);
+      const close = trackDialog(dlg);
+      cancelBtn.addEventListener('click', close);
+
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const cleanUrl = urlIn.value.trim();
+        const cleanName = nameIn.value.trim() || itemName(item);
+        if (!cleanUrl || /\.example(?::\d+)?(?:\/|$)/i.test(cleanUrl)) {
+          msg.hidden = false;
+          msg.className = 'plg-feedback bad';
+          msg.textContent = T('plg.err_example_url');
+          return;
+        }
+        submitBtn.disabled = true;
+        msg.hidden = true;
+        try {
+          let origin = cleanUrl;
+          try { origin = new URL(cleanUrl.replace('{query}', 'x')).origin; } catch { /* noop */ }
+          const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || item.id;
+          const manifest = {
+            id: `${slug}-${Date.now().toString(36).slice(-4)}`,
+            name: cleanName,
+            version: item.version || '1.0.0',
+            kind: item.kind,
+            scope: item.scope,
+            adapter: item.adapter,
+            base_url: origin,
+            search_template: cleanUrl,
+            categories: catIn ? catIn.value.trim() : '',
+            description: itemDesc(item),
+            tags: Array.isArray(item.tags) ? item.tags : [],
+          };
+          const r = await api('/api/plugins/install', {
+            method: 'POST',
+            body: { manifest, scope: item.scope, apikey: keyIn.value.trim() },
+          });
+          toast(T('plg.installed_toast', { name: r.plugin.name }), 'ok');
+          close();
+          await loadAll();
+          setTab('installed');
+        } catch (err) {
+          msg.hidden = false;
+          msg.className = 'plg-feedback bad';
+          msg.textContent = localizePluginError(err.message);
+        } finally {
+          submitBtn.disabled = false;
+        }
+      });
+    }
+
+    // ---- modal: editar JSON do plugin instalado ----
+    async function openEditJsonDialog(p) {
+      let data;
+      try {
+        data = await api(`/api/plugins/${encodeURIComponent(p.id)}/manifest`);
+      } catch (err) {
+        toast(localizePluginError(err.message), 'bad');
+        return;
+      }
+      const jsonArea = h('textarea', {
+        id: 'plg-edit-json',
+        class: 'plg-json-area',
+        rows: 12,
+        spellcheck: 'false',
+        value: JSON.stringify(data.manifest || {}, null, 2),
+      });
+      jsonArea.value = JSON.stringify(data.manifest || {}, null, 2);
+      const keyIn = h('input', {
+        type: 'password',
+        id: 'plg-edit-apikey',
+        name: 'aiyori-edit-apikey',
+        autocomplete: 'new-password',
+        placeholder: data.has_apikey ? T('set.key_saved') : T('plg.apikey_ph'),
+      });
+      const msg = h('p', { class: 'plg-feedback', role: 'status', 'aria-live': 'polite', hidden: true });
+      const saveBtn = h('button', { class: 'btn primary', type: 'submit', text: T('set.save') });
+      const cancelBtn = h('button', { class: 'btn ghost', type: 'button', text: T('common.close') });
+
+      const form = h('form', { class: 'dlg plg-dlg-body' },
+        h('h3', { text: `${T('plg.edit_json')}: ${itemName(p)}` }),
+        h('div', { class: 'field' }, h('label', { for: 'plg-edit-json', text: 'JSON' }), jsonArea),
+        h('div', { class: 'field' }, h('label', { for: 'plg-edit-apikey', text: T('plg.apikey_label') }), keyIn),
+        msg,
+        h('div', { class: 'dlg-actions' }, cancelBtn, saveBtn));
+
+      const dlg = h('dialog', { class: 'glass plg-dialog', id: 'plg-edit-dlg' }, form);
+      const close = trackDialog(dlg);
+      cancelBtn.addEventListener('click', close);
+
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        let parsed;
+        try {
+          parsed = JSON.parse(jsonArea.value);
+        } catch {
+          msg.hidden = false;
+          msg.className = 'plg-feedback bad';
+          msg.textContent = T('plg.err_bad_json');
+          return;
+        }
+        saveBtn.disabled = true;
+        msg.hidden = true;
+        try {
+          await api(`/api/plugins/${encodeURIComponent(p.id)}`, {
+            method: 'PUT',
+            body: { manifest: parsed, apikey: keyIn.value.trim() },
+          });
+          toast(T('plg.saved_toast', { name: itemName(p) }), 'ok');
+          close();
+          await loadAll();
+        } catch (err) {
+          msg.hidden = false;
+          msg.className = 'plg-feedback bad';
+          msg.textContent = localizePluginError(err.message);
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+    }
+
+    // ---- modal: testar busca real em indexador de anime ----
+    function openTestSearchDialog(p) {
+      const qIn = h('input', {
+        type: 'search',
+        id: 'plg-test-q',
+        placeholder: T('plg.test_search_ph'),
+        value: 'Frieren',
+        autocomplete: 'off',
+      });
+      const runBtn = h('button', { class: 'btn primary', type: 'submit', text: T('plg.test_search_run') });
+      const closeBtn = h('button', { class: 'btn ghost', type: 'button', text: T('common.close') });
+      const out = h('div', { class: 'plg-test-results', 'aria-live': 'polite' });
+
+      const form = h('form', { class: 'dlg plg-dlg-body' },
+        h('h3', { text: `${T('plg.test_search')}: ${itemName(p)}` }),
+        h('div', { class: 'inline plg-test-row' }, qIn, runBtn),
+        out,
+        h('div', { class: 'dlg-actions' }, closeBtn));
+
+      const dlg = h('dialog', { class: 'glass plg-dialog', id: 'plg-test-search-dlg' }, form);
+      const close = trackDialog(dlg);
+      closeBtn.addEventListener('click', close);
+
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const q = qIn.value.trim();
+        if (!q) return;
+        runBtn.disabled = true;
+        put(out, h('p', { class: 'muted', text: T('plg.testing') }));
+        try {
+          const r = await api(`/api/plugins/${encodeURIComponent(p.id)}/test-search`, {
+            method: 'POST',
+            body: { query: q },
+          });
+          if (!r.ok) {
+            put(out, h('p', { class: 'plg-feedback bad', text: localizePluginError(r.error, r.error_code) }));
+            return;
+          }
+          const summary = h('p', { class: 'plg-feedback ok', text: T('plg.test_search_found', { n: r.count, ms: r.latency_ms }) });
+          const list = r.items && r.items.length
+            ? h('ul', { class: 'plg-test-list' }, r.items.map((it) => h('li', {},
+              h('span', { text: it.title }),
+              it.size ? h('small', { class: 'muted', text: ` · ${it.size}` }) : null)))
+            : null;
+          put(out, summary, list);
+        } catch (err) {
+          put(out, h('p', { class: 'plg-feedback bad', text: localizePluginError(err.message) }));
+        } finally {
+          runBtn.disabled = false;
+        }
+      });
+    }
 
     // ---- modais: instalar por URL & gerenciar registros ----
     function openUrlDialog() {

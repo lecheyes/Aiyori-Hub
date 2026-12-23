@@ -130,6 +130,7 @@ CREATE TABLE IF NOT EXISTS installed_plugins (
     enabled INTEGER NOT NULL DEFAULT 1,
     health_status TEXT NOT NULL DEFAULT 'unknown',
     health_checked_at REAL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
     installed_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -271,6 +272,9 @@ class Database:
                 DROP TABLE stremio_addons;
                 ALTER TABLE stremio_addons_new RENAME TO stremio_addons;
                 COMMIT;""")
+        have = {r["name"] for r in self._conn.execute("PRAGMA table_info(installed_plugins)")}
+        if "sort_order" not in have:
+            self._conn.execute("ALTER TABLE installed_plugins ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
 
     def snapshot(self, dest: str | Path) -> None:
         """Cópia consistente do banco (API de backup do SQLite) para `dest`."""
@@ -1497,7 +1501,7 @@ class Database:
             clauses.append("enabled=1")
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = self._exec(
-            f"SELECT * FROM installed_plugins{where} ORDER BY installed_at ASC, id ASC",
+            f"SELECT * FROM installed_plugins{where} ORDER BY sort_order ASC, installed_at ASC, id ASC",
             tuple(args),
         )
         return [self._plugin_row(r) for r in rows]
@@ -1518,8 +1522,8 @@ class Database:
         self._exec(
             "INSERT INTO installed_plugins "
             "(id, name, version, kind, scope, manifest_url, registry_url, manifest_json, "
-            "enabled, health_status, health_checked_at, installed_at, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "enabled, health_status, health_checked_at, sort_order, installed_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(sort_order),0)+1 FROM installed_plugins),?,?) "
             "ON CONFLICT(id) DO UPDATE SET "
             "name=excluded.name, version=excluded.version, kind=excluded.kind, scope=excluded.scope, "
             "manifest_url=excluded.manifest_url, registry_url=excluded.registry_url, "
@@ -1541,6 +1545,14 @@ class Database:
             ),
         )
         return self.plugin_get(pid) or {**rec, "manifest": manifest, "manifest_json": manifest_json}
+
+    def plugin_reorder(self, ordered_ids: list[str]) -> None:
+        now = time.time()
+        for pos, pid in enumerate(ordered_ids, 1):
+            self._exec(
+                "UPDATE installed_plugins SET sort_order=?, updated_at=? WHERE id=?",
+                (pos, now, str(pid)),
+            )
 
     def plugin_set_enabled(self, plugin_id: str, enabled: bool) -> bool:
         return bool(self._exec(

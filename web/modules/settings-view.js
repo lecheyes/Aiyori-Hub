@@ -179,7 +179,6 @@
     const ai = engineSettings(cfg, st, () => save());
     const dl = downloadsSettings(cfg, st);
     const video = videoSettings(cfg);
-    const msPanel = mediastreamSettings(cfg);
     const subs = subtitleSettings(cfg);
     const tts = ttsSettings(cfg);
     const extPl = extPlayerSettings(cfg);
@@ -230,7 +229,6 @@
           audio_preference: dl.audioPref(),
           downloads: dl.value(),
           ...video.value(),
-          ...msPanel.value(),
           subtitles: subs.value(),
           tts: tts.value(),
           ...extPl.value(),
@@ -246,7 +244,6 @@
         ai.sync();
         toast(T('set.saved'), 'ok');
         video.refresh();
-        msPanel.refresh();
         subs.sync();
         tts.sync();
         discord.sync();
@@ -293,18 +290,25 @@
           h('h3', { text: T('plg.settings_title') }),
           h('p', { class: 'muted', text: T('plg.settings_desc') }),
           h('div', { class: 'inline' },
-            h('a', { class: 'btn primary', id: 'set-open-plugins', href: '#/plugins', text: T('plg.settings_cta') }),
-            h('a', { class: 'btn ghost', id: 'set-open-providers', href: '#/providers', text: T('plg.settings_legacy') }))),
+            h('a', { class: 'btn primary', id: 'set-open-plugins', href: '#/plugins', text: T('plg.settings_cta') }))),
         dl.el, mobileSettings(cfg)]],
-      ['data', 'set.tab.data', [discord.el, msPanel.el, video.el, cfg.is_local ? dataPanel(st.version) : null]],
+      ['data', 'set.tab.data', [discord.el, video.el, cfg.is_local ? dataPanel(st.version) : null]],
     ], queryParams.get('tab'));
+    const wnBtn = h('button', {
+      class: 'btn ghost sm',
+      type: 'button',
+      id: 'set-whats-new',
+      text: T('wn.open_btn'),
+      onclick: () => { if (window.AiyoriWhatsNew) window.AiyoriWhatsNew.open(st.version); },
+    });
     put(view,
       h('h2', { text: T('set.title') }),
       tabs,
       h('div', { class: 'inline settings-save' },
         cfg.is_local ? h('button', { class: 'btn primary', type: 'button', onclick: save, text: T('set.save') }) : null,
         cfg.is_local ? h('button', { class: 'btn ghost', type: 'button', onclick: async () => { if (await save()) scan(); }, text: T('set.save_scan') }) : null,
-        h('span', { class: 'muted', text: cfg.is_local ? `Aiyori Hub v${st.version}` : T('cset.local_only') })));
+        h('span', { class: 'muted', text: cfg.is_local ? `Aiyori Hub v${st.version}` : T('cset.local_only') }),
+        wnBtn));
   }
 
   /** Painel opcional de sincronização bidirecional AniList (OAuth Implicit/PIN, sem client_secret). */
@@ -370,10 +374,10 @@
         });
 
         put(body,
-          h('div', { class: 'field' }, h('label', { text: T('al.client_id') }), cid),
-          h('div', { class: 'inline' }, authBtn),
-          h('div', { class: 'field' }, h('label', { text: T('al.token_label') }), tok),
-          h('div', { class: 'inline' }, connectBtn));
+          h('div', { class: 'field' }, h('label', { text: T('al.client_id') }),
+            h('div', { class: 'al-input-row' }, cid, authBtn)),
+          h('div', { class: 'field' }, h('label', { text: T('al.token_label') }),
+            h('div', { class: 'al-input-row' }, tok, connectBtn)));
         return;
       }
 
@@ -708,13 +712,16 @@
   }
 
   /** Idioma da INTERFACE (separado do idioma das legendas/tradução): troca ao vivo e persiste em ui_language. */
-  function uiLanguagePanel() {
+  function uiLanguagePanel(opts = {}) {
     const i18n = window.AiyoriI18n;
     const sel = h('select', { id: 'cfg-ui-lang' }, i18n.codes().map((c) => h('option', { value: c, text: i18n.names[c] })));
     sel.value = i18n.lang;
     sel.addEventListener('change', () => window.AiyoriPrefs.setLanguage(sel.value));
+    const helpKey = opts.helpKey || 'set.ui_lang_help';
+    const noteKey = opts.noteKey || '';
     return h('div', { class: 'panel glass', id: 'ui-lang-panel' }, h('h3', { text: T('set.ui_lang') }),
-      h('div', { class: 'field' }, h('label', { text: T('set.ui_lang_field') }), sel, h('small', { text: T('set.ui_lang_help') })));
+      h('div', { class: 'field' }, h('label', { text: T('set.ui_lang_field') }), sel, h('small', { text: T(helpKey) })),
+      noteKey ? h('small', { class: 'muted', text: T(noteKey) }) : null);
   }
 
   /** Painel “Acesso no Celular (Wi-Fi)”: opt-in, QR Code SVG, URL copiável, PIN e regenerar. */
@@ -858,7 +865,11 @@
     const el = h('div', { class: 'panel glass' }, h('h3', { text: T('subs.title') }),
       h('label', { class: 'inline' }, prefer, h('span', { text: T('subs.prefer') })),
       h('p', { class: 'muted', text: T('subs.help') }),
-      keys.map(({ p, input }) => h('div', { class: 'field' }, h('label', { text: T('subs.key', { label: p.label }) }), input)),
+      keys.map(({ p, input }) => {
+        const lblKey = `subs.prov_${p.id}`;
+        const provLabel = T(lblKey) !== lblKey ? T(lblKey) : p.label;
+        return h('div', { class: 'field' }, h('label', { text: T('subs.key', { label: provLabel }) }), input);
+      }),
       h('label', { class: 'inline' }, clear, h('span', { text: T('subs.clear') })));
     const value = () => {
       const out = { prefer_embedded: prefer.checked, clear_keys: clear.checked };
@@ -898,7 +909,14 @@
     const populateVoices = () => {
       const entry = catalog[langSel.value] || catalog.en;
       if (!entry) { put(voiceSel, h('option', { value: '', text: '—' })); return; }
-      put(voiceSel, entry.voices.map((v) => h('option', { value: v.id, text: `${v.label} (${v.accent} · ${v.style_tag})` })));
+      const styleLabel = (tag) => {
+        const norm = String(tag || '').trim().toLowerCase()
+          .normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const k = `tts.style_${norm}`;
+        const tr = T(k);
+        return tr && tr !== k ? tr : tag;
+      };
+      put(voiceSel, entry.voices.map((v) => h('option', { value: v.id, text: `${v.label} (${v.accent} · ${styleLabel(v.style_tag)})` })));
       voiceSel.value = voicesMap[langSel.value] || entry.voices[0].id;
     };
     langSel.addEventListener('change', () => {
@@ -1138,94 +1156,91 @@
     };
   }
 
-  /** Painel “Vídeo e cache”: encoder, limite, pré-conversão e limpeza dos MP4 preparados. */
+  /** Painel unificado “Streaming, Vídeo e Cache”: FFmpeg, encoder, qualidade LAN, limite e limpeza. */
   function videoSettings(cfg) {
     const encoder = h('select', { id: 'cfg-encoder' }, h('option', { value: 'auto', text: T('a.encoder_auto') }), h('option', { value: 'cpu', text: T('a.encoder_cpu') }));
     encoder.value = cfg.video_encoder;
-    const limit = h('input', { id: 'cfg-cache-gb', type: 'number', min: '0', step: 'any' });
-    limit.value = String(cfg.media_cache_max_gb);
-    const auto = h('input', { id: 'cfg-auto-transcode', type: 'checkbox' });
-    auto.checked = !!cfg.auto_transcode_after_download;
-    const found = h('p', { class: 'muted', id: 'cfg-encoder-found', text: T('a.detecting') });
-    const usage = h('p', { class: 'muted', id: 'cfg-cache-usage' });
-    const size = (b) => (b ? fmtSize(b) : '0 B');
-    const show = (s) => {
-      const inUse = s.encoder !== s.detected ? T('set.enc_in_use', { enc: s.encoder }) : '';
-      found.textContent = T('set.enc_found', { enc: s.detected, extra: inUse });
-      usage.textContent = T('set.cache_usage', { n: s.files, size: size(s.bytes), limit: s.limit_bytes ? size(s.limit_bytes) : T('set.unlimited') });
-    };
-    const refresh = async () => { try { show(await api('/api/cache/stats')); } catch (e) { found.textContent = e.message; } };
-    const clear = h('button', { class: 'btn', type: 'button', id: 'cfg-cache-clear', text: T('a.clear_cache') });
-    clear.addEventListener('click', async () => {
-      clear.disabled = true;
-      try {
-        const r = await api('/api/cache/clear', { method: 'POST' });
-        show(r);
-        toast(T('set.cache_cleared', { n: r.removed, kept: r.kept ? T('set.cache_kept', { k: r.kept }) : '' }), 'ok');
-      } catch (e) { toast(e.message, 'bad'); }
-      clear.disabled = false;
-    });
-    const field = (label, control, help) => h('div', { class: 'field' }, h('label', { text: label }), control, h('small', { text: help }));
-    const el = h('div', { class: 'panel glass' }, h('h3', { text: T('a.video_cache') }), found,
-      field(T('set.video_conv'), encoder, T('set.video_conv_d')),
-      field(T('set.cache_limit'), limit, T('set.cache_limit_d')),
-      h('label', { class: 'inline' }, auto, h('span', { text: T('a.pre_convert') })),
-      usage, h('div', { class: 'inline' }, clear),
-      h('small', { class: 'muted', text: T('a.cache_note') }));
-    refresh();
-    return { el, refresh, value: () => ({ video_encoder: encoder.value, auto_transcode_after_download: auto.checked,
-      media_cache_max_gb: Math.max(0, Number(limit.value) || 0) }) };
-  }
-
-  /** Painel "Streaming / Transcodificação" (Fase 4 v3.0): FFmpeg/FFprobe, encoder, qualidade LAN e limpeza. */
-  function mediastreamSettings(cfg) {
-    const statusLine = h('p', { class: 'muted', id: 'cfg-ms-status', text: T('a.detecting') });
-    const usageLine = h('p', { class: 'muted', id: 'cfg-ms-usage' });
     const lanQuality = h('select', { id: 'cfg-ms-lan-quality' },
       h('option', { value: 'source', text: T('menu.vq_source') }),
       h('option', { value: '1080p', text: '1080p' }),
       h('option', { value: '720p', text: '720p' }),
       h('option', { value: '480p', text: '480p' }));
     lanQuality.value = cfg.mediastream_lan_quality || '720p';
-    const clearBtn = h('button', { class: 'btn', type: 'button', id: 'cfg-ms-cleanup', text: T('ms.clear_btn') });
-    const show = (s) => {
-      const ff = s.ffmpeg_available ? T('ms.ok') : T('ms.missing');
-      const fp = s.ffprobe_available ? T('ms.ok') : T('ms.missing');
-      statusLine.textContent = T('ms.status_line', {
-        ffmpeg: ff,
-        ffprobe: fp,
-        enc: s.encoder_active || 'CPU',
-        pref: s.encoder_preference || 'auto',
-      });
-      usageLine.textContent = T('ms.usage_line', {
-        size: s.cache_bytes ? fmtSize(s.cache_bytes) : '0 B',
-        sessions: String(s.active_sessions || 0),
-      });
+    const limit = h('input', { id: 'cfg-cache-gb', type: 'number', min: '0', step: 'any' });
+    limit.value = String(cfg.media_cache_max_gb);
+    const auto = h('input', { id: 'cfg-auto-transcode', type: 'checkbox' });
+    auto.checked = !!cfg.auto_transcode_after_download;
+    const statusLine = h('p', { class: 'muted', id: 'cfg-ms-status', text: T('a.detecting') });
+    const usage = h('p', { class: 'muted', id: 'cfg-cache-usage' });
+    const size = (b) => (b ? fmtSize(b) : '0 B');
+    const showCache = (s, ms) => {
+      if (ms) {
+        const ff = ms.ffmpeg_available ? T('ms.ok') : T('ms.missing');
+        const fp = ms.ffprobe_available ? T('ms.ok') : T('ms.missing');
+        statusLine.textContent = T('ms.status_line', {
+          ffmpeg: ff,
+          ffprobe: fp,
+          enc: ms.encoder_active || (s && s.detected) || 'CPU',
+          pref: ms.encoder_preference || 'auto',
+        });
+      } else if (s) {
+        const inUse = s.encoder !== s.detected ? T('set.enc_in_use', { enc: s.encoder }) : '';
+        statusLine.textContent = T('set.enc_found', { enc: s.detected, extra: inUse });
+      }
+      if (s) {
+        const streamPart = ms && ms.cache_bytes ? ` · ${T('ms.stream_cache_short', { size: size(ms.cache_bytes) })}` : '';
+        usage.textContent = `${T('set.cache_usage', { n: s.files, size: size(s.bytes), limit: s.limit_bytes ? size(s.limit_bytes) : T('set.unlimited') })}${streamPart}`;
+      }
     };
     const refresh = async () => {
-      try { show(await api('/api/mediastream/status')); }
-      catch (e) { statusLine.textContent = e.message; }
+      try {
+        const [s, ms] = await Promise.all([
+          api('/api/cache/stats').catch(() => null),
+          api('/api/mediastream/status').catch(() => null),
+        ]);
+        showCache(s, ms);
+      } catch (e) { statusLine.textContent = e.message; }
     };
-    clearBtn.addEventListener('click', async () => {
-      clearBtn.disabled = true;
+    const clear = h('button', { class: 'btn', type: 'button', id: 'cfg-cache-clear', text: T('a.clear_cache') });
+    clear.addEventListener('click', async () => {
+      clear.disabled = true;
+      try {
+        const r = await api('/api/cache/clear', { method: 'POST' });
+        await refresh();
+        toast(T('set.cache_cleared', { n: r.removed, kept: r.kept ? T('set.cache_kept', { k: r.kept }) : '' }), 'ok');
+      } catch (e) { toast(e.message, 'bad'); }
+      clear.disabled = false;
+    });
+    const clearStream = h('button', { class: 'btn ghost', type: 'button', id: 'cfg-ms-cleanup', text: T('ms.clear_btn') });
+    clearStream.addEventListener('click', async () => {
+      clearStream.disabled = true;
       try {
         const r = await api('/api/mediastream/cleanup', { method: 'POST' });
         toast(T('ms.cleared', { size: r.freed_bytes ? fmtSize(r.freed_bytes) : '0 B' }), 'ok');
         await refresh();
       } catch (e) { toast(e.message, 'bad'); }
-      clearBtn.disabled = false;
+      clearStream.disabled = false;
     });
-    const el = h('div', { class: 'panel glass', id: 'mediastream-panel' },
-      h('h3', { text: T('ms.title') }),
-      statusLine,
-      h('div', { class: 'field' },
-        h('label', { for: 'cfg-ms-lan-quality', text: T('ms.lan_quality') }),
-        lanQuality,
-        h('small', { text: T('ms.lan_quality_d') })),
-      usageLine,
-      cfg.is_local ? h('div', { class: 'inline' }, clearBtn) : h('small', { class: 'muted', text: T('ms.local_only') }));
+    const field = (label, control, help) => h('div', { class: 'field' }, h('label', { text: label }), control, h('small', { text: help }));
+    const el = h('div', { class: 'panel glass', id: 'mediastream-panel' }, h('h3', { text: T('ms.title') }), statusLine,
+      field(T('set.video_conv'), encoder, T('set.video_conv_d')),
+      field(T('ms.lan_quality'), lanQuality, T('ms.lan_quality_d')),
+      field(T('set.cache_limit'), limit, T('set.cache_limit_d')),
+      h('label', { class: 'inline' }, auto, h('span', { text: T('a.pre_convert') })),
+      usage,
+      cfg.is_local ? h('div', { class: 'inline' }, clear, clearStream) : h('small', { class: 'muted', text: T('ms.local_only') }),
+      h('small', { class: 'muted', text: T('a.cache_note') }));
     refresh();
-    return { el, refresh, value: () => ({ mediastream_lan_quality: lanQuality.value }) };
+    return {
+      el,
+      refresh,
+      value: () => ({
+        video_encoder: encoder.value,
+        mediastream_lan_quality: lanQuality.value,
+        auto_transcode_after_download: auto.checked,
+        media_cache_max_gb: Math.max(0, Number(limit.value) || 0),
+      }),
+    };
   }
 
   // ---------- Dados e backup · espaço em disco · logs · diagnóstico · atualização (só no computador) ----------
@@ -1381,7 +1396,7 @@
         h('div', { class: 'st-row' }, h('span', { text: T('diag.title') })),
         h('div', { class: 'inline' }, diagBtn),
         h('small', { class: 'muted', text: T('diag.note') })),
-      upd, h('small', { class: 'muted', text: `v${version}` }));
+      upd);
   }
 
   window.AiyoriSettings = {

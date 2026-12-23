@@ -155,7 +155,7 @@
     const hasProv = (provResp.providers || []).some((p) => p.enabled && !p.invalid);
     const engineReady = !!(st && st.engine && st.engine.ready);
     const quickPill = !hasProv
-      ? { href: '#/providers', text: T('a.enable_provider') }
+      ? { href: '#/plugins', text: T('a.enable_provider') }
       : (!engineReady ? { href: '#/settings', text: T('a.setup_ai') } : null);
 
     if (slides.length) out.push(heroCarousel(slides, quickPill));

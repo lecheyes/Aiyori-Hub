@@ -337,7 +337,8 @@
 
   /** Pular: só marca como concluído; mantém o idioma escolhido na abertura. */
   async function skip() {
-    if (!(await save({ onboardingCompleted: true, ui_language: window.AiyoriI18n.lang }))) return;
+    const ver = (window.AiyoriHub && window.AiyoriHub.getVersion) ? window.AiyoriHub.getVersion() : '';
+    if (!(await save({ onboardingCompleted: true, ui_language: window.AiyoriI18n.lang, ...(ver ? { last_seen_version: ver } : {}) }))) return;
     dismiss(); hub().refresh();
   }
 
@@ -349,7 +350,9 @@
     for (const k of ['student_mode', 'sub_display', 'audio_pref', 'auto_play', 'auto_next', 'skip_mode', 'visual_profile']) player[k] = draft[k];
     const lanChanged = draft.lan !== !!cfg.lan_enabled;
     const llmPatch = draft.llm_key.trim() ? { llm: { provider: draft.llm_provider, api_key: draft.llm_key.trim() } } : {};
+    const ver = (window.AiyoriHub && window.AiyoriHub.getVersion) ? window.AiyoriHub.getVersion() : '';
     const ok = await save({ onboardingCompleted: true, ui_language: window.AiyoriI18n.lang, player,
+      ...(ver ? { last_seen_version: ver } : {}),
       appearance: { accent: draft.accent, theme: draft.theme },
       playback_mode: draft.playback_mode, external_player: draft.external_player,
       external_player_path: (draft.external_player_path || '').trim(),
@@ -362,7 +365,7 @@
     dismiss();
     if (lanChanged) hub().toast(T('ob.restart_lan'), 'ok');
     if (added) hub().scan();
-    if (online) hub().go('#/providers'); else hub().refresh();
+    if (online) hub().go('#/plugins'); else hub().refresh();
   }
 
   async function open() {

@@ -52,9 +52,15 @@
   <div class="backdrop" id="backdrop" aria-hidden="true"></div>
 
   <aside class="sidebar" aria-label="Navegação principal" data-i18n-aria="nav.main">
-    <a class="brand" href="#/library" data-tip="Aiyori Hub">
-      <span class="brand-mark"><img class="brand-logo" src="/logo.png" alt="Aiyori Hub"></span><span class="brand-name">Aiyori<b>Hub</b></span>
-    </a>
+    <div class="brand-row">
+      <a class="brand" href="#/library" data-tip="Aiyori Hub">
+        <span class="brand-mark"><img class="brand-logo" src="/logo.png" alt="Aiyori Hub"></span><span class="brand-name">Aiyori<b>Hub</b></span>
+      </a>
+      <button class="brand-upd-btn" id="header-upd-btn" type="button" hidden data-tip="Atualização disponível" data-i18n-tip="upd.header_tip" data-i18n-title="upd.header_tip" data-i18n-aria="upd.header_tip" aria-label="Atualização disponível">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        <span class="upd-dot" aria-hidden="true"></span>
+      </button>
+    </div>
     <div class="app-switcher" role="navigation" aria-label="Alternar modo" data-i18n-aria="mode.switcher_aria">
       <a class="app-sw-btn active" href="#/library" data-app-switch="anime" data-tip="Animes" data-i18n-tip="mode.anime" title="Animes" data-i18n-title="mode.anime">
         <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
@@ -93,10 +99,6 @@
       <a href="#/movies/discover" data-mode="cinema" data-nav="movies-discover" data-tip="Descobrir" data-i18n-tip="movies.nav_discover">
         <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m16.24 7.76-2.12 6.36-6.36 2.12 2.12-6.36Z"/></svg>
         <span data-i18n="movies.nav_discover">Descobrir</span>
-      </a>
-      <a href="#/movies/addons" data-mode="cinema" data-nav="movies-addons" data-tip="Addons" data-i18n-tip="movies.nav_addons">
-        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5a2.5 2.5 0 0 1 5 0V6h4a1 1 0 0 1 1 1v4h-1.5a2.5 2.5 0 0 0 0 5H19v4a1 1 0 0 1-1 1h-4v-1.5a2.5 2.5 0 0 0-5 0V21H5a1 1 0 0 1-1-1v-4h1.5a2.5 2.5 0 0 0 0-5H4V7a1 1 0 0 1 1-1h4Z"/></svg>
-        <span data-i18n="movies.nav_addons">Addons</span>
       </a>
       <a href="#/movies/plugins" data-mode="cinema" data-nav="movies-plugins" data-tip="Plugins" data-i18n-tip="nav.plugins">
         <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v4M6 6h12v4a6 6 0 0 1-12 0V6ZM9 18v4M15 18v4"/></svg>
@@ -137,10 +139,6 @@
           <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v4M6 6h12v4a6 6 0 0 1-12 0V6ZM9 18v4M15 18v4"/></svg>
           <span data-i18n="nav.plugins">Plugins</span>
         </a>
-        <a href="#/providers" data-mode="anime" data-nav="providers" data-tip="Provedores" data-i18n-tip="nav.providers">
-          <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a7.9 7.9 0 0 0 0-6M4.6 9a7.9 7.9 0 0 0 0 6M15.8 18.5a11.5 11.5 0 0 0 0-13M8.2 5.5a11.5 11.5 0 0 0 0 13"/></svg>
-          <span data-i18n="nav.providers">Provedores</span>
-        </a>
         <a href="#/settings" data-nav="settings" data-tip="Configurações" data-i18n-tip="nav.settings">
           <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
           <span data-i18n="nav.settings">Configurações</span>
@@ -158,6 +156,10 @@
 
   <header class="topbar">
     <a class="brand brand-mobile" href="#/library" title="Aiyori Hub"><span class="brand-mark"><img class="brand-logo" src="/logo.png" alt="Aiyori Hub"></span></a>
+    <button class="brand-upd-btn brand-upd-mobile" id="header-upd-btn-mob" type="button" hidden data-i18n-title="upd.header_tip" data-i18n-aria="upd.header_tip" aria-label="Atualização disponível">
+      <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+      <span class="upd-dot" aria-hidden="true"></span>
+    </button>
     <a class="btn ghost mobile-mode-pill" id="mobile-mode-pill" href="#/movies" data-i18n-title="mode.switcher_aria">
       <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 12h20"/></svg>
       <span id="mobile-mode-label" data-i18n="mode.cinema_short">Cinema</span>
@@ -209,7 +211,6 @@
       <a href="#/movies?type=movie" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 12h20"/></svg><span data-i18n="movies.nav_movies">Filmes</span></a>
       <a href="#/movies?type=tv" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="m17 2-5 5-5-5"/></svg><span data-i18n="movies.nav_series">Séries</span></a>
       <a href="#/movies/discover" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m16.24 7.76-2.12 6.36-6.36 2.12 2.12-6.36Z"/></svg><span data-i18n="movies.nav_discover">Descobrir</span></a>
-      <a href="#/movies/addons" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5a2.5 2.5 0 0 1 5 0V6h4a1 1 0 0 1 1 1v4h-1.5a2.5 2.5 0 0 0 0 5H19v4a1 1 0 0 1-1 1h-4v-1.5a2.5 2.5 0 0 0-5 0V21H5a1 1 0 0 1-1-1v-4h1.5a2.5 2.5 0 0 0 0-5H4V7a1 1 0 0 1 1-1h4Z"/></svg><span data-i18n="movies.nav_addons">Addons</span></a>
       <a href="#/movies/plugins" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v4M6 6h12v4a6 6 0 0 1-12 0V6ZM9 18v4M15 18v4"/></svg><span data-i18n="nav.plugins">Plugins</span></a>
       <a href="#/movies/library" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span data-i18n="movies.nav_library">Biblioteca</span></a>
       <a href="#/movies/notebook" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4a2 2 0 0 1 2-2h12v18H7a2 2 0 0 0-2 2Z"/><path d="M5 20V4"/></svg><span data-i18n="movies.nav_notebook">Caderno</span></a>
@@ -219,7 +220,6 @@
       <a href="#/offline" data-mode="anime"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M12 8v7M9 12l3 3 3-3"/></svg><span data-i18n="off.list_title">Baixados no aparelho</span></a>
       <a href="#/remote"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><circle cx="12" cy="17" r="1"/><path d="M10 6h4"/></svg><span data-i18n="nav.remote">Controle Remoto</span><span class="rm-nav-dot" data-remote-dot hidden aria-hidden="true"></span></a>
       <a href="#/plugins" data-mode="anime"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v4M6 6h12v4a6 6 0 0 1-12 0V6ZM9 18v4M15 18v4"/></svg><span data-i18n="nav.plugins">Plugins</span></a>
-      <a href="#/providers" data-mode="anime"><span class="ico">⌁</span><span data-i18n="nav.providers">Provedores</span></a>
       <a href="#/settings"><span class="ico">⚙</span><span data-i18n="nav.settings">Configurações</span></a>
     </div>
   </div>
