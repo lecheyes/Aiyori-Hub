@@ -221,8 +221,10 @@
     };
     const saveAndScan = async () => { if (await save()) await scanCinema(); };
 
+    ai.el.insertBefore(h('p', { class: 'muted', text: T('cset.ai_shared') }), ai.el.children[1] || null);
+
     const tabs = settingsTabs([
-      ['cinema', 'cset.tab.cinema', [uiLanguagePanel(), h('p', { class: 'muted', text: T('cset.ui_lang_note') }),
+      ['cinema', 'cset.tab.cinema', [uiLanguagePanel({ helpKey: 'cset.ui_lang_help', noteKey: 'cset.ui_lang_note' }),
         panel(T('cset.catalog_lang'), field(T('cset.meta_lang'), metaLang, T('cset.meta_lang_help'))), look.el]],
       ['streaming', 'cset.tab.streaming', [
         panel(T('cset.sources'), field(T('movies.mode_label'), mode), field(T('cset.quality'), quality),
@@ -235,31 +237,37 @@
           inline(autoNext, T('cset.auto_next')), h('small', { class: 'muted', text: T('cset.auto_next_d') }),
           field(T('cset.auto_next_limit'), autoNextLimit, T('dl.auto_next_limit_d'))),
         tts.el]],
-      ['addons', 'cset.tab.addons', [
-        panel(T('movies.addons_title'),
-          h('p', { class: 'muted', text: T('cset.addons_active', { n: active.length }) }),
-          h('div', { class: 'cinema-rel-meta' }, active.map((a) => h('span', { class: 'tbadge', text: a.name }))),
-          h('div', { class: 'inline' },
-            h('a', { class: 'btn primary', href: '#/movies/addons', id: 'cin-addons-manage', text: T('cset.addons_manage') }),
-            h('a', { class: 'btn ghost', href: '#/movies/plugins', id: 'cin-plugins-manage', text: T('plg.settings_cta') }))),
-        panel(T('cset.metadata'), h('p', { class: 'muted', text: T(cinemeta ? 'cset.cinemeta_on' : 'cset.cinemeta_off') }),
-          field(T('movies.addons_tmdb'), key, T('set.tmdb_help')), clearRow,
-          cfg.is_local ? h('div', { class: 'inline' }, keyBtn, cacheBtn) : null, keyOut, cacheOut)]],
       ['library', 'cset.tab.library', [
         panel(T('cset.folders'), h('p', { class: 'muted', text: T('cset.folders_help') }), folders.el,
           cfg.is_local ? h('div', { class: 'inline' }, h('button', { class: 'btn', type: 'button', id: 'cin-scan', text: T('cset.scan'), onclick: saveAndScan })) : null,
           scanOut),
         panel(T('cset.downloads'), field(T('cset.dl_dir'), dlDir, T('cset.dl_dir_help'))),
+        panel(T('cset.metadata'), h('p', { class: 'muted', text: T(cinemeta ? 'cset.cinemeta_on' : 'cset.cinemeta_off') }),
+          field(T('movies.addons_tmdb'), key, T('set.tmdb_help')), clearRow,
+          cfg.is_local ? h('div', { class: 'inline' }, keyBtn, cacheBtn) : null, keyOut, cacheOut),
+        panel(T('plg.settings_title'),
+          h('p', { class: 'muted', text: T('cset.addons_active', { n: active.length }) }),
+          h('div', { class: 'cinema-rel-meta' }, active.map((a) => h('span', { class: 'tbadge', text: a.name }))),
+          h('div', { class: 'inline' },
+            h('a', { class: 'btn primary', href: '#/movies/plugins', id: 'cin-plugins-manage', text: T('plg.settings_cta') }))),
         mobileSettings(cfg)]],
-      ['system', 'cset.tab.system', [h('p', { class: 'muted', text: T('cset.ai_shared') }), ai.el, discord.el, video.el,
+      ['system', 'cset.tab.system', [ai.el, discord.el, video.el,
         cfg.is_local ? dataPanel(st.version) : null]],
     ], queryParams.get('tab'), TAB_LS);
 
+    const wnBtn = h('button', {
+      class: 'btn ghost sm',
+      type: 'button',
+      id: 'cin-whats-new',
+      text: T('wn.open_btn'),
+      onclick: () => { if (window.AiyoriWhatsNew) window.AiyoriWhatsNew.open(st.version); },
+    });
     put(root, h('h2', { text: T('cset.title') }), tabs,
       h('div', { class: 'inline settings-save' },
         cfg.is_local ? h('button', { class: 'btn primary', type: 'button', id: 'cin-save', text: T('cset.save'), onclick: save }) : null,
         cfg.is_local ? h('button', { class: 'btn ghost', type: 'button', id: 'cin-save-scan', text: T('cset.save_scan'), onclick: saveAndScan }) : null,
-        h('span', { class: 'muted', text: cfg.is_local ? `Aiyori Hub v${st.version}` : T('cset.local_only') })));
+        h('span', { class: 'muted', text: cfg.is_local ? `Aiyori Hub v${st.version}` : T('cset.local_only') }),
+        wnBtn));
   }
 
   window.AiyoriCinemaSettings = { view };

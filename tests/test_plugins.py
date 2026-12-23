@@ -610,3 +610,58 @@ def test_safe_fetch_bytes_wraps_ssrf_redirect_as_plugin_error():
 
     with pytest.raises(PluginError, match="URL bloqueada"):
         asyncio.run(safe_fetch_bytes("https://public.example/manifest.json", transport=httpx.MockTransport(handler)))
+
+
+def test_v31_templates_edit_reorder_test_search_and_last_seen_version(hub_env):
+    client, _app, _data_dir, _cache_dir, _state = hub_env
+
+    # 1) Catálogo marca templates .example como is_template=True
+    cat = client.get("/api/plugins/catalog?scope=all").json()["items"]
+    by_id = {it["id"]: it for it in cat}
+    assert by_id["anime-rss-standard"]["is_template"] is True
+    assert by_id["subs-json-provider"]["is_template"] is True
+    assert by_id["com.linvo.cinemeta"]["is_template"] is False
+
+    # 2) Instala dois indexadores de anime e valida manifest editável, PUT, reorder e test-search
+    for pid, name in (("p-alpha", "Alpha Indexer"), ("p-beta", "Beta Indexer")):
+        r = client.post("/api/plugins/install", json={
+            "manifest": {
+                "id": pid,
+                "name": name,
+                "version": "1.0.0",
+                "kind": "anime_indexer",
+                "scope": "anime",
+                "adapter": "rss_nyaa",
+                "base_url": "https://anime-rss.example",
+                "search_template": "https://anime-rss.example/rss?q={query}",
+            }
+        })
+        assert r.status_code == 200, r.text
+        assert r.json()["plugin"]["can_test_search"] is True
+
+    # GET /manifest e PUT /{id}
+    m_res = client.get("/api/plugins/p-alpha/manifest")
+    assert m_res.status_code == 200
+    manifest = m_res.json()["manifest"]
+    manifest["name"] = "Alpha Renamed"
+    put_res = client.put("/api/plugins/p-alpha", json={"manifest": manifest})
+    assert put_res.status_code == 200, put_res.text
+    assert put_res.json()["plugin"]["name"] == "Alpha Renamed"
+
+    # Reorder p-beta para cima (-1)
+    re_res = client.post("/api/plugins/p-beta/reorder", json={"direction": -1, "scope": "anime"})
+    assert re_res.status_code == 200, re_res.text
+    ids = [p["id"] for p in re_res.json()["plugins"] if p["id"] in ("p-alpha", "p-beta")]
+    assert ids == ["p-beta", "p-alpha"]
+
+    # Test-search contra o MockTransport (retorna RSS válido)
+    ts_res = client.post("/api/plugins/p-beta/test-search", json={"query": "Frieren"})
+    assert ts_res.status_code == 200, ts_res.text
+    assert ts_res.json()["ok"] is True
+
+    # 3) Persistência de last_seen_version em /api/config
+    cfg_save = client.post("/api/config", json={"last_seen_version": "3.0.0"})
+    assert cfg_save.status_code == 200
+    assert cfg_save.json()["last_seen_version"] == "3.0.0"
+    cfg_get = client.get("/api/config").json()
+    assert cfg_get["last_seen_version"] == "3.0.0"

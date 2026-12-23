@@ -106,7 +106,7 @@ function dlCard(it, refresh) {
   return h('div', { class: `dl glass st-${it.status}` },
     h('div', { class: 'dl-main' }, h('b', { text: it.title || it.file_name || 'Download' }),
       h('div', { class: 'muted dl-meta', text: dlMeta(it) }),
-      it.file_name ? h('div', { class: 'muted dl-file', text: it.file_name }) : null,
+      it.file_name && it.file_name.trim() !== String(it.title || '').trim() ? h('div', { class: 'muted dl-file', text: it.file_name }) : null,
       it.error ? h('div', { class: 'dl-err', text: it.error }) : null, bar),
     h('div', { class: 'dl-acts' }, acts));
 }
@@ -904,7 +904,7 @@ function mediaSources(m, files) {
         last = null;
         if (only) { put(results); return; }
         put(results, h('div', { class: 'empty glass' }, h('p', { text: T('dl.no_active_provider') }),
-          h('a', { class: 'btn primary', href: '#/providers', text: T('dl.enable_provider') })));
+          h('a', { class: 'btn primary', href: '#/plugins', text: T('dl.enable_provider') })));
         return;
       }
       render();
@@ -999,8 +999,8 @@ function downloadsSettings(cfg, st) {
     h('hr', { class: 'tts-sep' }),
     h('strong', { text: T('dl.aria_title') }),
     aria2Ctrl.el,
-    h('p', { class: 'muted', text: T('dl.search_providers', { list: st.providers.length ? st.providers.map((p) => catName(p)).join(', ') : T('dl.none') }) },
-      h('a', { href: '#/providers', text: T('dl.manage') })));
+    h('p', { class: 'muted', text: T('dl.search_providers', { list: ((st.providers || []).filter((p) => p.enabled !== false && !p.invalid)).length ? (st.providers || []).filter((p) => p.enabled !== false && !p.invalid).map((p) => catName(p)).join(', ') : T('dl.none') }) },
+      h('a', { href: '#/plugins', text: T('dl.manage') })));
   return {
     el,
     audioPref: () => audioPref.value,

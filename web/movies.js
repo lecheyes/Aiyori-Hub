@@ -47,7 +47,7 @@
       h('h2', { text: T('movies.nokey_title') }),
       h('p', { text: T('movies.nokey_desc') }),
       h('div', { class: 'inline' },
-        h('a', { class: 'btn primary', href: '#/movies/settings?tab=addons', text: T('movies.nokey_cta') }),
+        h('a', { class: 'btn primary', href: '#/movies/settings?tab=library', text: T('movies.nokey_cta') }),
         h('a', { class: 'btn ghost', href: '#/movies/library', text: T('movies.nav_library') })));
   }
 
@@ -492,8 +492,12 @@
 
   async function viewMovies(view, arg1, arg2, queryParams) {
     if (arg1 === 'library') return viewCinemaLibrary(view);
+    if (arg1 === 'addons') {
+      const qs = queryParams && queryParams.toString() ? `?${queryParams.toString()}` : '';
+      try { history.replaceState(null, '', `#/movies/plugins${qs}`); } catch { location.hash = `#/movies/plugins${qs}`; }
+      if (window.AiyoriPlugins) return window.AiyoriPlugins.view(view, { mode: 'cinema', queryParams });
+    }
     if (arg1 === 'plugins' && window.AiyoriPlugins) return window.AiyoriPlugins.view(view, { mode: 'cinema', queryParams });
-    if (arg1 === 'addons') return window.AiyoriCinema.addons(view);
     if (arg1 === 'discover') return window.AiyoriCinema.discover(view, queryParams);
     const id = decodeURIComponent(arg2 || '');
     // id numérico = título antigo do TMDB; os demais (tt…) vêm dos addons

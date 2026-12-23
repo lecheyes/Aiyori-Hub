@@ -867,6 +867,9 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
     def player_patch(patch: dict) -> None:
         if "onboardingCompleted" in patch:
             patch["onboardingCompleted"] = bool(patch["onboardingCompleted"])
+        if "last_seen_version" in patch:
+            raw_ver = patch["last_seen_version"]
+            patch["last_seen_version"] = str(raw_ver or "").strip()[:32] if isinstance(raw_ver, str) else ""
         if "ui_language" in patch and patch["ui_language"] not in UI_LANGUAGES:
             raise HTTPException(400, f"idioma da interface inválido (use {' ou '.join(UI_LANGUAGES)})")
         if "appearance" in patch:

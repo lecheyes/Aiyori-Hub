@@ -51,6 +51,7 @@ DEFAULTS: dict = {
     "appearance": {"accent": "sapphire", "theme": "aiyori", "dynamic_cover_accent": True},
     "ui_language": "pt-BR",                            # idioma da interface (pt-BR | en | es | ja); legendas/tradução são outra chave
     "onboardingCompleted": False,                      # config.json antigo sem a chave conta como concluído
+    "last_seen_version": "",                           # última versão vista no modal "Novidades da versão"
     "downloads": {"dir": "", "pretranslate": True,
                   "auto_next_enabled": False, "auto_next_stream_limit": "1500K",
                   "preferred_resolution": "1080p", "preferred_groups": []},     # dir vazio = 1ª pasta da biblioteca ou data/downloads

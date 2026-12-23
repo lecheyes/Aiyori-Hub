@@ -4,6 +4,32 @@ All notable changes to **Aiyori Hub** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-12-23
+
+### Added
+- **Unified Plugins hub (`#/plugins` & `#/movies/plugins`):** Full plugin management with **Edit JSON**, **Test search**, priority reordering (`↑`/`↓`), and interactive **Configure** modals for built-in templates.
+- **Subtle header update indicator:** Compact update badge next to the logo when a newer release is available.
+- **Automatic What's New modal:** Highlights version changes after updating, and remains accessible anytime from the Settings save bar.
+- **Release Calendar manual refresh:** Added a manual **Refresh** button on the Release Calendar.
+
+### Changed
+- **Retired legacy Providers & Cinema Addons screens/tabs:** Replaced with automatic hash redirects (`#/providers` → `#/plugins`, `#/movies/addons` → `#/movies/plugins`) while keeping full backend API backward compatibility.
+- **Consolidated Settings panels:** Merged `Streaming / Transcoding` and `Video and cache` for cleaner navigation.
+- **Streamlined detail views:** Removed duplicate hero Glossary button, duplicate Ep. 1–3 strip, and empty thumbnail boxes on Anime detail pages, and compacted empty-stream actions in Cinema.
+
+### Fixed
+- Sticky Settings `Save` / `Save settings` bar overlapping controls and duplicate `What's New` button in `Data and backup`.
+- `<select>` chevron spacing across Settings and modals.
+- Blue slider accent leak in Cinema Mode.
+- Mobile spacing on Home, Cinema, Plugins (`#/plugins`), and Remote Control.
+- Genre scroll arrow (`>`) overlapping genre labels on Trending now (desktop and mobile).
+- Raw `dl.st_done` i18n key displayed in Downloads and residual provider wording across all 4 locales (`pt-BR`, `en`, `es`, `ja`).
+- Portuguese localization leaks in the English UI.
+
+### Upgrade Notes
+- Seamless in-place upgrade from `v3.0.0` and `v2.2.x` via the built-in updater.
+- `Aiyori Extension v2.2.0` remains compatible.
+
 ## [3.0.0] - 2026-12-23
 
 ### Added

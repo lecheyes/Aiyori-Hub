@@ -188,8 +188,7 @@
     select.addEventListener('change', () => go(link({ type, genre: select.value })));
     const selectWrap = h('span', { class: 'cinema-select-wrap' }, select, chevronDownIcon());
     return h('div', { class: 'cinema-toolbar' },
-      h('div', { class: 'cinema-pills' }, ...pills, selectWrap,
-        h('a', { class: 'cinema-pill', href: '#/movies/addons', text: T('movies.addons_btn') })));
+      h('div', { class: 'cinema-pills' }, ...pills, selectWrap));
   }
 
   async function home(view, queryParams) {
@@ -485,7 +484,19 @@
         !g.error && !all.find((x) => x.addon === g.addon).streams.length ? h('p', { class: 'muted', text: `${g.addon}: ${T('movies.streams_none')}` }) : null,
         ...g.streams.map((s) => streamRow(s, g.addon, external, queue, idx++)),
       ]).filter(Boolean);
-      out.replaceChildren(...(rows.length ? rows : [empty(T('movies.no_stream_addons')), h('a', { class: 'btn ghost', href: '#/movies/addons', text: T('movies.addons_btn') })]));
+      const hasRows = rows.length > 0;
+      if (hasRows) {
+        out.replaceChildren(...rows);
+        provBar.hidden = false;
+      } else {
+        provBar.hidden = true;
+        out.replaceChildren(
+          empty(T('movies.no_stream_addons')),
+          h('div', { class: 'cinema-nostream-actions' },
+            h('a', { class: 'btn ghost', href: '#/movies/plugins', text: T('nav.plugins') }),
+            h('button', { class: 'btn ghost', type: 'button', text: T('movies.providers_search'), onclick: () => runProviderSearch() })),
+        );
+      }
     };
 
     let groups = [];
@@ -514,7 +525,8 @@
 
     const provOut = h('div', {});
     const provBtn = h('button', { class: 'btn ghost', type: 'button', text: T('movies.providers_search') });
-    provBtn.addEventListener('click', async () => {
+    const provBar = h('div', { class: 'cinema-nostream-actions' }, provBtn);
+    const runProviderSearch = async () => {
       if (!current) return;
       provBtn.disabled = true;
       provOut.replaceChildren(h('p', { class: 'muted', text: T('a.loading') }));
@@ -525,7 +537,8 @@
         U().renderReleaseList(provOut, res.results || [], { tmdb_key: key }, { season: current.season, episode: current.episode });
       } catch (e) { provOut.replaceChildren(empty(e.message)); }
       finally { provBtn.disabled = false; }
-    });
+    };
+    provBtn.addEventListener('click', runProviderSearch);
 
     playbackMode().then((m) => { if (!select.isConnected || signal.aborted) return; select.value = m; if (groups.length) draw(groups); }).catch(() => {});
     select.addEventListener('change', () => {
@@ -536,7 +549,7 @@
     const el = h('aside', { class: 'cinema-sources' },
       h('div', { class: 'cinema-sources-head' }, h('h2', {}, T('movies.streams_title'), ' ', count),
         h('div', { class: 'cinema-head-acts' }, select, quick)),
-      filters.el, out, provBtn, provOut);
+      filters.el, out, provBar, provOut);
     return { el, load, hint: (text) => { out.replaceChildren(h('p', { class: 'muted', text })); } };
   }
 

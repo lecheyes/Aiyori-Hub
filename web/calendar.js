@@ -277,7 +277,9 @@
       });
 
       const offlineBanner = isOffline
-        ? h('div', { class: 'cal-warn' }, h('span', { class: 'chip', text: T('cal.offline') }))
+        ? h('div', { class: 'cal-warn' },
+          h('span', { class: 'chip', text: T('cal.offline_cached') }),
+          h('button', { class: 'btn ghost sm', type: 'button', id: 'cal-refresh-btn', text: T('cal.refresh'), onclick: () => load() }))
         : null;
 
       put(body, offlineBanner,

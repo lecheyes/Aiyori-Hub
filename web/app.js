@@ -989,20 +989,23 @@ async function renderEpisodeGrid(box, m, files, fallbackRows, searchEp, watched 
         acts.append(menu);
         e.currentTarget.blur();
       }));
-    const thumb = h('div', { class: 'epc-thumb' },
+    const hasThumb = Boolean((ep.images && ep.images.some(Boolean)) || ep.image);
+    const thumb = hasThumb ? h('div', { class: 'epc-thumb' },
       epImage(ep),
       h('span', { class: `epc-state ${state[1]}`, text: state[0] }),
-      pct > 0 ? progressBar(pct, 'bar epc-bar') : null);
-    return h('div', { class: `epc${seen ? ' seen' : ''}`, tabindex: '0', role: 'button', 'data-ep': String(ep.number),
+      pct > 0 ? progressBar(pct, 'bar epc-bar') : null) : null;
+    return h('div', { class: `epc${seen ? ' seen' : ''}${hasThumb ? '' : ' no-thumb'}`, tabindex: '0', role: 'button', 'data-ep': String(ep.number),
       'aria-label': `${T('a.episode', { n: ep.number })}${ep.title ? `: ${ep.title}` : ''}`,
       onclick: go1, onkeydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) go1(); } },
     thumb,
     h('div', { class: 'epc-main' },
       h('div', { class: 'epc-top' }, h('span', { class: 'epc-num', text: T('a.episode', { n: ep.number }) }),
+        !hasThumb ? h('span', { class: `epc-state ${state[1]}`, text: state[0] }) : null,
         ep.duration ? h('span', { class: 'epc-dur', text: `${ep.duration}m` }) : null,
         ...epFlagBadges(ep.number)),
       h('div', { class: 'epc-title', text: ep.title || T('a.episode', { n: ep.number }) }),
-      ep.summary ? h('p', { class: 'epc-sum', text: ep.summary }) : null),
+      ep.summary ? h('p', { class: 'epc-sum', text: ep.summary }) : null,
+      !hasThumb && pct > 0 ? progressBar(pct, 'bar epc-bar') : null),
     acts);
   };
 
@@ -1019,7 +1022,7 @@ async function renderEpisodeGrid(box, m, files, fallbackRows, searchEp, watched 
   };
   render();
   const loose = files.filter((f) => f.episode == null);
-  put(box, spot, ranges, grid, loose.length ? [h('h3', { class: 'sec', text: T('a.other_files') }),
+  put(box, ranges, grid, loose.length ? [h('h3', { class: 'sec', text: T('a.other_files') }),
     h('div', { class: 'eps' }, fallbackRows.slice(files.length - loose.length))] : null);
   // Carregamento assíncrono e isolado (somente modo Animes) de selos Filler/Recap via Jikan v4.
   if (m && m.id && document.documentElement.dataset.appMode !== 'cinema') {
@@ -1227,8 +1230,6 @@ async function viewMedia(view, id, queryTab = 'eps') {
           next ? h('button', { class: 'btn primary lg', onclick: () => openPlayer(next.id),
             text: next.position > 5 ? T('a.continue_ep', { n: next.episode ?? '' }) : T('a.study_next_ep', { n: next.episode ?? '' }) }) : null,
           favBtn,
-          h('button', { class: 'btn ghost', type: 'button', id: 'media-glossary', title: T('a.glossary_tip'),
-            onclick: () => window.AiyoriStudy.openGlossary(m.id, title(m)), text: T('a.glossary_btn') }),
           h('a', { class: 'btn ghost', href: `https://anilist.co/anime/${m.id}`, target: '_blank', rel: 'noopener noreferrer', text: 'AniList ↗' })),
         document.documentElement.dataset.appMode !== 'cinema' ? h('div', { class: 'anilist-bar', id: 'media-anilist-bar', hidden: true }) : null,
         h('p', { class: 'desc', text: plain(m.description) }))),
@@ -1396,12 +1397,15 @@ function setRemoteActive(on) {
   if (moreBtn) moreBtn.classList.toggle('has-remote-live', active);
 }
 
+let currentHubVersion = '';
+
 async function refreshStatus() {
   const el = document.getElementById('aiyori-status');
   const side = document.getElementById('side-status');
   api('/api/remote/status').then((r) => setRemoteActive(Boolean(r && r.producer_connected))).catch(() => setRemoteActive(false));
   try {
     const st = await api('/api/status');
+    if (st && st.version) currentHubVersion = String(st.version);
     const v = engineView(st);
     if (el) {
       el.className = `status ${v.ok ? 'ok' : 'off'}`;
@@ -1718,6 +1722,15 @@ async function route() {
   const rawHash = (location.hash || '#/library').slice(2);
   const [hashPath, hashQuery] = rawHash.split('?');
   let [, page = 'library', arg = '', arg2 = ''] = `/${hashPath}`.split('/');
+  if (page === 'providers') {
+    const targetHash = `#/plugins${hashQuery ? `?${hashQuery}` : ''}`;
+    try { history.replaceState(null, '', targetHash); } catch { location.hash = targetHash; }
+    page = 'plugins';
+  } else if (page === 'movies' && arg === 'addons') {
+    const targetHash = `#/movies/plugins${hashQuery ? `?${hashQuery}` : ''}`;
+    try { history.replaceState(null, '', targetHash); } catch { location.hash = targetHash; }
+    arg = 'plugins';
+  }
   if (page === 'movies' && ['downloads', 'settings', 'notebook'].includes(arg)) [page, arg] = [arg, ''];
   const queryParams = new URLSearchParams(hashQuery || '');
   document.querySelectorAll('a[href$="/downloads"], a[href$="/settings"]').forEach((a) => {
@@ -1760,7 +1773,6 @@ async function route() {
     else if (page === 'remote' && window.AiyoriRemote) await window.AiyoriRemote.view(view);
     else if (page === 'offline' && window.AiyoriOffline) await window.AiyoriOffline.view(view);
     else if (page === 'plugins' && window.AiyoriPlugins) await window.AiyoriPlugins.view(view, { mode: 'anime', queryParams });
-    else if (page === 'providers') await viewProviders(view, queryParams);
     else if (page === 'media' && /^\d+$/.test(arg)) await viewMedia(view, arg, queryParams.get('tab') || 'eps');
     else if (page === 'settings' && isCinema && window.AiyoriCinemaSettings) await window.AiyoriCinemaSettings.view(view, queryParams);
     else if (page === 'settings') await viewSettings(view, queryParams);
@@ -1910,10 +1922,228 @@ document.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('popstate', syncAppMode);
   route();
   const poll = () => refreshStatus().catch(() => {});
-  poll();
+  poll().then((st) => {
+    const ver = (st && st.version) || currentHubVersion;
+    if (ver) window.AiyoriWhatsNew.checkOnStartup(ver).catch(() => {});
+  });
   visibleInterval(poll, 30000);
+  // Indicador discreto de atualização no header
+  const bindUpdBtn = (id) => {
+    const b = document.getElementById(id);
+    if (b) b.addEventListener('click', () => window.AiyoriUpdate.openModal());
+  };
+  bindUpdBtn('header-upd-btn');
+  bindUpdBtn('header-upd-btn-mob');
+  setTimeout(() => window.AiyoriUpdate.check().catch(() => {}), 800);
 });
 
-window.AiyoriHub = { LANGS, scan, refresh: route, api, h, put, toast, title, cover, go, setBackdrop, fadeImg, animateIn, viewScope, fmtTime, speak, hideAnimated, showAnimated, reducedMotion, hasLocalEpisode, openPlayer, openExternalUrl, createCarousel, svgIcon, speakSvgIcon, setRemoteActive, FILTER_ICONS, setDiscoverLiveSearch: (fn) => { discoverLiveSearch = fn; } };
+// ---------- UX de atualização (indicador no header + modal) ----------
+const AiyoriUpdate = (() => {
+  const FALLBACK_URL = 'https://github.com/lecheyes/Aiyori-Hub/releases/latest';
+  let state = { available: false, version: '', url: FALLBACK_URL, notes: '', tauri: false };
+
+  function syncButtons() {
+    const show = Boolean(state.available && state.version);
+    const tip = show ? T('upd.header_tip_ver', { v: state.version }) : T('upd.header_tip');
+    for (const id of ['header-upd-btn', 'header-upd-btn-mob']) {
+      const btn = document.getElementById(id);
+      if (!btn) continue;
+      btn.hidden = !show;
+      btn.title = tip;
+      btn.dataset.tip = tip;
+      btn.setAttribute('aria-label', tip);
+    }
+  }
+
+  function setState(next) {
+    if (!next || typeof next !== 'object') {
+      state = { available: false, version: '', url: FALLBACK_URL, notes: '', tauri: false };
+    } else {
+      state = {
+        available: Boolean(next.available && next.version),
+        version: String(next.version || '').replace(/^v/i, '').trim(),
+        url: String(next.url || FALLBACK_URL),
+        notes: String(next.notes || next.body || '').trim(),
+        tauri: Boolean(next.tauri),
+      };
+    }
+    syncButtons();
+    return state;
+  }
+
+  async function check() {
+    const isTauri = Boolean(window.AiyoriSettings && window.AiyoriSettings.isTauriDesktop && window.AiyoriSettings.isTauriDesktop());
+    const invoke = isTauri && ((window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke)
+      || (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke));
+    const [ghInfo, tauriInfo] = await Promise.all([
+      api('/api/update/check').catch(() => null),
+      invoke ? invoke('check_app_update').catch(() => null) : Promise.resolve(null),
+    ]);
+    if (isTauri && tauriInfo && tauriInfo.available && tauriInfo.version) {
+      return setState({
+        available: true,
+        version: tauriInfo.version,
+        url: (ghInfo && ghInfo.url) || tauriInfo.url || FALLBACK_URL,
+        notes: tauriInfo.body || (ghInfo && ghInfo.notes) || '',
+        tauri: true,
+      });
+    }
+    if (ghInfo && ghInfo.has_update && ghInfo.latest) {
+      return setState({
+        available: true,
+        version: ghInfo.latest,
+        url: ghInfo.url || FALLBACK_URL,
+        notes: ghInfo.notes || '',
+        tauri: false,
+      });
+    }
+    return setState(null);
+  }
+
+  function openModal() {
+    if (!state.available || !state.version) return;
+    const prev = document.getElementById('upd-modal');
+    if (prev) prev.remove();
+    const dlg = h('dialog', { id: 'upd-modal', class: 'glass upd-modal', 'aria-labelledby': 'upd-modal-title' });
+    const close = () => { try { if (dlg.open) dlg.close(); } catch { /* noop */ } dlg.remove(); };
+    dlg.addEventListener('close', () => dlg.remove(), { once: true });
+    dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
+
+    const verLine = currentHubVersion
+      ? T('upd.modal_versions', { cur: currentHubVersion, next: state.version })
+      : `v${state.version}`;
+    const notesText = state.notes
+      ? state.notes.slice(0, 600)
+      : T('upd.modal_default_notes');
+    const progFill = h('div', { class: 'upd-progress-fill' });
+    const progBar = h('div', { class: 'upd-progress', hidden: true }, progFill);
+    const errBox = h('p', { class: 'upd-modal-err', role: 'alert', hidden: true });
+
+    let primaryBtn;
+    if (state.tauri) {
+      primaryBtn = h('button', { class: 'btn primary', type: 'button', id: 'upd-modal-install', text: T('upd.modal_install') });
+      primaryBtn.addEventListener('click', async () => {
+        primaryBtn.disabled = true;
+        primaryBtn.textContent = T('upd.downloading_init');
+        progBar.hidden = false;
+        errBox.hidden = true;
+        const invoke = (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke)
+          || (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke);
+        try {
+          if (invoke) await invoke('install_app_update');
+        } catch (err) {
+          primaryBtn.disabled = false;
+          primaryBtn.textContent = T('upd.retry');
+          errBox.hidden = false;
+          errBox.textContent = T('upd.error', { err: (err && err.message) || String(err) });
+        }
+      });
+    } else {
+      primaryBtn = h('a', {
+        class: 'btn primary',
+        id: 'upd-modal-release',
+        href: state.url || FALLBACK_URL,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        text: T('upd.modal_open_release'),
+      });
+    }
+
+    put(dlg, h('div', { class: 'dlg upd-modal-body' },
+      h('div', { class: 'upd-modal-head' },
+        h('h3', { id: 'upd-modal-title', text: T('upd.modal_title', { v: state.version }) }),
+        h('span', { class: 'pill pill-soft', text: verLine })),
+      h('p', { class: 'muted upd-modal-notes', text: notesText }),
+      progBar,
+      errBox,
+      h('div', { class: 'dlg-actions' },
+        h('button', { class: 'btn ghost', type: 'button', text: T('common.close'), onclick: close }),
+        primaryBtn)));
+    document.body.appendChild(dlg);
+    dlg.showModal();
+  }
+
+  return { check, setState, openModal, getState: () => ({ ...state }) };
+})();
+window.AiyoriUpdate = AiyoriUpdate;
+
+// ---------- Modal "Novidades da versão" (What's New) ----------
+const AiyoriWhatsNew = (() => {
+  const LS_KEY = 'aiyori-hub-last-seen-version';
+  const ITEM_KEYS = ['wn.item_1', 'wn.item_2', 'wn.item_3', 'wn.item_4', 'wn.item_5'];
+
+  function readLocalSeen() {
+    try { return String(localStorage.getItem(LS_KEY) || '').trim(); } catch { return ''; }
+  }
+
+  function writeLocalSeen(ver) {
+    try { if (ver) localStorage.setItem(LS_KEY, ver); } catch { /* quota */ }
+  }
+
+  function shouldShow(cfg, currentVer) {
+    const cur = String(currentVer || '').trim();
+    if (!cur || !cfg || cfg.onboardingCompleted === false) return false;
+    const seen = String((cfg.is_local ? cfg.last_seen_version : (readLocalSeen() || cfg.last_seen_version)) || '').trim();
+    return Boolean(seen && seen !== cur);
+  }
+
+  async function persistSeen(ver) {
+    const clean = String(ver || currentHubVersion || '').trim();
+    if (!clean) return;
+    writeLocalSeen(clean);
+    if (window.AiyoriPrefs && window.AiyoriPrefs.isLocal()) {
+      try {
+        await api('/api/config', { method: 'POST', body: { last_seen_version: clean } });
+        await window.AiyoriPrefs.load(true);
+      } catch { /* fallback localStorage já gravado */ }
+    }
+  }
+
+  function open(ver) {
+    const displayVer = String(ver || currentHubVersion || '3.1.0').replace(/^v/i, '');
+    const prev = document.getElementById('whats-new-modal');
+    if (prev) prev.remove();
+    const dlg = h('dialog', { id: 'whats-new-modal', class: 'glass whats-new-modal', 'aria-labelledby': 'wn-title' });
+    const acknowledge = () => {
+      persistSeen(displayVer).catch(() => {});
+      try { if (dlg.open) dlg.close(); } catch { /* noop */ }
+      dlg.remove();
+    };
+    dlg.addEventListener('cancel', (e) => { e.preventDefault(); acknowledge(); });
+    dlg.addEventListener('close', () => dlg.remove(), { once: true });
+    dlg.addEventListener('click', (e) => { if (e.target === dlg) acknowledge(); });
+
+    const list = h('ul', { class: 'wn-list' }, ITEM_KEYS.map((k) => h('li', { text: T(k) })));
+    put(dlg, h('div', { class: 'dlg wn-body' },
+      h('div', { class: 'wn-head' },
+        h('h3', { id: 'wn-title', text: T('wn.title') }),
+        h('span', { class: 'pill pill-soft', text: `v${displayVer}` })),
+      h('p', { class: 'muted', text: T('wn.sub') }),
+      list,
+      h('div', { class: 'dlg-actions' },
+        h('button', { class: 'btn primary', type: 'button', id: 'wn-ack-btn', text: T('wn.ack'), onclick: acknowledge }))));
+    document.body.appendChild(dlg);
+    dlg.showModal();
+  }
+
+  async function checkOnStartup(ver) {
+    const cur = String(ver || currentHubVersion || '').trim();
+    if (!cur || !window.AiyoriPrefs) return false;
+    const cfg = await window.AiyoriPrefs.load();
+    if (!cfg || cfg.onboardingCompleted === false || document.getElementById('onboarding')) return false;
+    const seen = String((cfg.is_local ? cfg.last_seen_version : (readLocalSeen() || cfg.last_seen_version)) || '').trim();
+    if (seen && seen !== cur) {
+      open(cur);
+      return true;
+    }
+    if (!seen) await persistSeen(cur);
+    return false;
+  }
+
+  return { open, checkOnStartup, shouldShow, persistSeen };
+})();
+window.AiyoriWhatsNew = AiyoriWhatsNew;
+
+window.AiyoriHub = { LANGS, scan, refresh: route, api, h, put, toast, title, cover, go, setBackdrop, fadeImg, animateIn, viewScope, fmtTime, speak, hideAnimated, showAnimated, reducedMotion, hasLocalEpisode, openPlayer, openExternalUrl, createCarousel, svgIcon, speakSvgIcon, setRemoteActive, FILTER_ICONS, getVersion: () => currentHubVersion, setDiscoverLiveSearch: (fn) => { discoverLiveSearch = fn; } };
 
 

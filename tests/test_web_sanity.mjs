@@ -274,7 +274,7 @@ test('módulos em web/modules/, precache SW r4 e botão de diagnóstico i18n', (
   const html = fs.readFileSync(path.join(WEB_DIR, 'index.html'), 'utf8');
   const settingsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'settings-view.js'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r30'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r32'/);
   assert.match(swSrc, /const\s+OFF\s*=\s*'aiyori-offline-v1'/);
 
   const moduleFiles = listJsFiles(path.join(WEB_DIR, 'modules')).map((f) => `/modules/${f}`);
@@ -819,7 +819,7 @@ test('desktop shell: delegação de links externos, contextmenu, atalhos de brow
   const appSrc = fs.readFileSync(path.join(WEB_DIR, 'app.js'), 'utf8');
   const swSrc = fs.readFileSync(path.join(WEB_DIR, 'sw.js'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r30'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r32'/);
   assert.match(appSrc, /function\s+isTauriDesktop\(/);
   assert.match(appSrc, /function\s+isExternalHttpUrl\(/);
   assert.match(appSrc, /function\s+openExternalUrl\(/);
@@ -855,7 +855,7 @@ test('Fase 2 v3.0: Skip OP/ED/Recap, selos Filler/Recap, paridade i18n e SW r27'
   const stylesSrc = fs.readFileSync(path.join(WEB_DIR, 'styles.css'), 'utf8');
   const playerCssSrc = fs.readFileSync(path.join(WEB_DIR, 'player.css'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r30'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r32'/);
 
   // Chaves i18n nos 4 locales (sem emojis).
   const requiredKeys = [
@@ -909,7 +909,7 @@ test('Fase 3 v3.0: AniList OAuth Sync, isolamento Cinema, i18n sem emojis e SW r
   const listsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'catalog-views.js'), 'utf8');
   const stylesSrc = fs.readFileSync(path.join(WEB_DIR, 'styles.css'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r30'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r32'/);
   assert.match(settingsSrc, /id:\s*'anilist-sync-panel'/);
   assert.match(settingsSrc, /\/api\/anilist\/connect/);
   assert.match(settingsSrc, /\/api\/anilist\/disconnect/);
@@ -957,7 +957,7 @@ test('Fase 4 v3.0: Mediastream FFmpeg/HLS, legendas separadas, i18n sem emojis e
   const settingsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'settings-view.js'), 'utf8');
   const playerCss = fs.readFileSync(path.join(WEB_DIR, 'player.css'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r30'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r32'/);
   assert.match(swSrc, /p\.startsWith\('\/api\/mediastream\/'\)/);
   assert.match(swSrc, /\\\.?\(m3u8\|ts\|m4s\)|\\.\(m3u8\|ts\|m4s\)/);
 
@@ -1006,7 +1006,7 @@ test('Fase 5 v3.0: Aba unificada Plugins, escopo Cinema/Animes, tokens CSS, i18n
   const cinSetSrc = fs.readFileSync(path.join(WEB_DIR, 'cinema-settings.js'), 'utf8');
   const stylesSrc = fs.readFileSync(path.join(WEB_DIR, 'styles.css'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r30'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r32'/);
   assert.ok(html.includes('<script src="/modules/plugins-view.js" defer></script>'));
   assert.ok(html.includes('href="#/plugins"'));
   assert.ok(html.includes('href="#/movies/plugins"'));
@@ -1045,5 +1045,67 @@ test('Fase 5 v3.0: Aba unificada Plugins, escopo Cinema/Animes, tokens CSS, i18n
       assert.ok(m, `Chave ${k} ausente em ${loc}.js`);
       assert.equal(emojiRe.test(m[1]), false, `Emoji proibido em ${loc}.js -> ${k}`);
     }
+  }
+});
+
+test('v3.1: update indicator, Whats New, unified plugins, legacy redirects and zero PT leaks in en.js', () => {
+  const html = fs.readFileSync(path.join(WEB_DIR, 'index.html'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(WEB_DIR, 'app.js'), 'utf8');
+  const moviesSrc = fs.readFileSync(path.join(WEB_DIR, 'movies.js'), 'utf8');
+  const cinemaSrc = fs.readFileSync(path.join(WEB_DIR, 'cinema.js'), 'utf8');
+  const cinSetSrc = fs.readFileSync(path.join(WEB_DIR, 'cinema-settings.js'), 'utf8');
+  const settingsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'settings-view.js'), 'utf8');
+  const pluginsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'plugins-view.js'), 'utf8');
+
+  // 1) Indicador de update no header + modal Novidades da versão (last_seen_version)
+  assert.ok(html.includes('id="header-upd-btn"'));
+  assert.ok(html.includes('id="header-upd-btn-mob"'));
+  assert.match(appSrc, /window\.AiyoriUpdate\s*=\s*AiyoriUpdate/);
+  assert.match(appSrc, /window\.AiyoriWhatsNew\s*=\s*AiyoriWhatsNew/);
+  assert.match(appSrc, /last_seen_version/);
+  assert.match(settingsSrc, /id:\s*'set-whats-new'/);
+  assert.equal(settingsSrc.includes("id: 'whats-new-btn'"), false, 'Settings não deve duplicar What\'s New no rodapé do card Dados');
+  assert.match(cinSetSrc, /id:\s*'cin-whats-new'/);
+
+  // 2) Remoção de ícones/abas legadas e redirecionamento de rotas legadas
+  assert.equal(html.includes('href="#/providers"'), false, 'sidebar/more-sheet não deve ter link #/providers');
+  assert.equal(html.includes('href="#/movies/addons"'), false, 'sidebar/more-sheet não deve ter link #/movies/addons');
+  assert.equal(cinemaSrc.includes('href: \'#/movies/addons\''), false, 'Home/Detalhe do Cinema não deve apontar para #/movies/addons');
+  assert.equal(cinSetSrc.includes("['addons', 'cset.tab.addons'"), false, 'Cinema settings não deve ter aba duplicada Addons & Catalog');
+  assert.equal(settingsSrc.includes('set-open-providers'), false, 'Settings não deve ter botão legado Provedores');
+  assert.match(appSrc, /if\s*\(page === 'providers'\)/);
+  assert.match(moviesSrc, /if\s*\(arg1 === 'addons'\)/);
+
+  // 3) Templates .example exigem configuração (nunca instalam 1-clique) + ações avançadas
+  assert.match(pluginsSrc, /isTemplateItem/);
+  assert.match(pluginsSrc, /openTemplateConfigDialog/);
+  assert.match(pluginsSrc, /openEditJsonDialog/);
+  assert.match(pluginsSrc, /openTestSearchDialog/);
+  assert.match(pluginsSrc, /\/reorder/);
+  assert.match(pluginsSrc, /\/test-search/);
+  assert.match(pluginsSrc, /\\\.example/);
+
+  // 4) Paridade de chaves v3.1 nos 4 locales e zero vazamento de português em en.js
+  const v31Keys = [
+    'upd.header_tip', 'upd.header_tip_ver', 'upd.modal_title', 'upd.modal_versions',
+    'upd.modal_install', 'upd.modal_open_release',
+    'wn.title', 'wn.sub', 'wn.open_btn', 'wn.ack',
+    'wn.item_1', 'wn.item_2', 'wn.item_3', 'wn.item_4', 'wn.item_5',
+    'plg.configure', 'plg.edit_json', 'plg.test_search', 'plg.move_up', 'plg.move_down',
+    'plg.err_example_url', 'plg.err_url_blocked', 'plg.tpl.anime-rss-standard.name',
+    'cset.ui_lang_help', 'cal.offline_cached', 'cal.refresh', 'subs.prov_jimaku', 'tts.style_neutral',
+  ];
+  const emojiRe = /\p{Extended_Pictographic}/u;
+  for (const loc of LANGS) {
+    const src = fs.readFileSync(path.join(LANG_DIR, `${loc}.js`), 'utf8');
+    for (const k of v31Keys) {
+      const m = src.match(new RegExp(`"${k.replace(/\./g, '\\.')}":\\s*"([^"]+)"`));
+      assert.ok(m, `Chave ${k} ausente em ${loc}.js`);
+      assert.equal(emojiRe.test(m[1]), false, `Emoji proibido em ${loc}.js -> ${k}`);
+    }
+  }
+  const enSrc = fs.readFileSync(path.join(LANG_DIR, 'en.js'), 'utf8');
+  for (const rx of [/genérico/i, /Indexador RSS/i, /Provedor de Legendas/i, /japonês/i, /URL bloqueada/i, /\bNeutra\b/]) {
+    assert.equal(rx.test(enSrc), false, `Termo PT vazado em en.js: ${rx}`);
   }
 });

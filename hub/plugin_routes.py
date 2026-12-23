@@ -111,6 +111,54 @@ def register(app: FastAPI, *, manager: PluginManager, require_loopback) -> None:
         except KeyError:
             raise HTTPException(404, "plugin não encontrado") from None
 
+    @app.get("/api/plugins/{plugin_id}/manifest")
+    async def plugins_get_manifest(request: Request, plugin_id: str):
+        require_loopback(request)
+        try:
+            return manager.get_editable_manifest(plugin_id)
+        except KeyError:
+            raise HTTPException(404, "plugin não encontrado") from None
+
+    @app.put("/api/plugins/{plugin_id}")
+    async def plugins_save_manifest(request: Request, plugin_id: str, body: dict = Body(default={})):
+        require_loopback(request)
+        if not isinstance(body, dict) or not isinstance(body.get("manifest"), dict):
+            raise HTTPException(400, "manifesto JSON inválido")
+        try:
+            plugin = manager.save_manifest(
+                plugin_id,
+                body["manifest"],
+                apikey=str(body.get("apikey") or "").strip(),
+            )
+        except KeyError:
+            raise HTTPException(404, "plugin não encontrado") from None
+        except (PluginError, ValueError) as e:
+            raise HTTPException(400, str(e)) from e
+        return {"plugin": plugin}
+
+    @app.post("/api/plugins/{plugin_id}/reorder")
+    async def plugins_reorder(request: Request, plugin_id: str, body: dict = Body(default={})):
+        require_loopback(request)
+        direction = body.get("direction") if isinstance(body, dict) else 0
+        scope = str((body or {}).get("scope") or "all") if isinstance(body, dict) else "all"
+        try:
+            return manager.reorder(plugin_id, int(direction), scope=scope)
+        except KeyError:
+            raise HTTPException(404, "plugin não encontrado") from None
+        except (PluginError, ValueError, TypeError) as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.post("/api/plugins/{plugin_id}/test-search")
+    async def plugins_test_search(request: Request, plugin_id: str, body: dict = Body(default={})):
+        require_loopback(request)
+        q = str((body or {}).get("query") or "").strip() if isinstance(body, dict) else ""
+        try:
+            return await manager.test_search(plugin_id, q)
+        except KeyError:
+            raise HTTPException(404, "plugin não encontrado") from None
+        except (PluginError, ValueError) as e:
+            raise HTTPException(400, str(e)) from e
+
     @app.delete("/api/plugins/{plugin_id}")
     async def plugins_delete(request: Request, plugin_id: str):
         require_loopback(request)

@@ -8,7 +8,7 @@
     "site_url": "https://feed.example/",
     "tags": [
       "rss",
-      "genérico"
+      "generic"
     ],
     "requires_setup": true
   },
@@ -21,7 +21,7 @@
     "site_url": "https://feed.example/",
     "tags": [
       "json",
-      "genérico"
+      "generic"
     ],
     "requires_setup": true
   },
@@ -35,7 +35,7 @@
     "categories": "5070",
     "tags": [
       "torznab",
-      "avançado"
+      "advanced"
     ],
     "requires_setup": true
   },
@@ -49,7 +49,7 @@
     "local": true,
     "categories": "5070",
     "tags": [
-      "avançado",
+      "advanced",
       "local"
     ],
     "requires_setup": true
@@ -64,7 +64,7 @@
     "local": true,
     "categories": "5070",
     "tags": [
-      "avançado",
+      "advanced",
       "local"
     ],
     "requires_setup": true

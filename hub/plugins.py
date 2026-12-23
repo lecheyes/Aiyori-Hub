@@ -62,11 +62,11 @@ class PluginError(ValueError):
     """Erro de validação, SSRF ou contrato declarativo de plugin."""
 
 
-# Templates neutros instaláveis em 1 clique (zero domínios de trackers).
+# Templates neutros do catálogo interno (zero domínios de trackers).
 BUILTIN_CATALOG: tuple[dict, ...] = (
     {
         "id": "anime-rss-standard",
-        "name": "Indexador RSS (Anime)",
+        "name": "RSS Indexer (Anime)",
         "version": "1.0.0",
         "kind": "anime_indexer",
         "scope": "anime",
@@ -75,13 +75,14 @@ BUILTIN_CATALOG: tuple[dict, ...] = (
         "search_template": "https://feed.example/rss?q={query}",
         "categories": "1_2",
         "nsfw": False,
-        "description": "Template declarativo RSS/XML para indexadores de animes.",
+        "description": "Declarative RSS/XML template for anime indexers.",
         "tags": ["rss", "anime"],
         "source": "builtin",
+        "is_template": True,
     },
     {
         "id": "anime-json-api",
-        "name": "Indexador JSON (Anime)",
+        "name": "JSON Indexer (Anime)",
         "version": "1.0.0",
         "kind": "anime_indexer",
         "scope": "anime",
@@ -90,13 +91,14 @@ BUILTIN_CATALOG: tuple[dict, ...] = (
         "search_template": "https://feed.example/api/search?q={query}",
         "categories": "",
         "nsfw": False,
-        "description": "Template declarativo JSON para APIs de busca de releases.",
+        "description": "Declarative JSON template for release search APIs.",
         "tags": ["json", "anime"],
         "source": "builtin",
+        "is_template": True,
     },
     {
         "id": "anime-torznab",
-        "name": "Indexador Torznab (Anime)",
+        "name": "Torznab Indexer (Anime)",
         "version": "1.0.0",
         "kind": "anime_indexer",
         "scope": "anime",
@@ -105,9 +107,10 @@ BUILTIN_CATALOG: tuple[dict, ...] = (
         "search_template": "https://indexer.example/api",
         "categories": "5070",
         "nsfw": False,
-        "description": "Template declarativo Torznab compatível com indexadores de anime.",
+        "description": "Declarative Torznab template compatible with Prowlarr, Jackett and anime indexers.",
         "tags": ["torznab", "anime"],
         "source": "builtin",
+        "is_template": True,
     },
     {
         "id": "com.linvo.cinemeta",
@@ -119,13 +122,13 @@ BUILTIN_CATALOG: tuple[dict, ...] = (
         "manifest_url": CINEMETA_URL,
         "official": True,
         "manifest": copy.deepcopy(CINEMETA_MANIFEST),
-        "description": "Metadados e catálogos oficiais de filmes e séries (Stremio).",
+        "description": "Official movie and series metadata and catalogs (Stremio).",
         "tags": ["stremio", "catalog", "meta"],
         "source": "builtin",
     },
     {
         "id": "subs-json-provider",
-        "name": "Provedor de Legendas (JSON)",
+        "name": "Subtitle Provider (JSON)",
         "version": "1.0.0",
         "kind": "subtitle_provider",
         "scope": "both",
@@ -134,9 +137,10 @@ BUILTIN_CATALOG: tuple[dict, ...] = (
         "search_template": "https://subs.example/api/search?q={query}",
         "categories": "",
         "nsfw": False,
-        "description": "Template declarativo para fontes externas de legendas.",
+        "description": "Declarative template for external subtitle sources.",
         "tags": ["subtitles"],
         "source": "builtin",
+        "is_template": True,
     },
 )
 
@@ -568,6 +572,8 @@ def public_plugin(rec: dict) -> dict:
             )
         ),
         "legacy_provider": bool(m.get("legacy_provider", False)),
+        "can_test_search": bool(adapter in ADAPTER_TO_DRIVER and rec["kind"] == "anime_indexer"),
+        "sort_order": int(rec.get("sort_order") or 0),
     }
 
 
@@ -772,6 +778,8 @@ class PluginManager:
             cur = installed.get(entry["id"])
             cur_ver = str((cur or {}).get("version") or "")
             cat_ver = str(entry.get("version") or "1.0.0")
+            host = _host_of(str(entry.get("manifest_url") or entry.get("base_url") or entry.get("search_template") or ""))
+            is_tpl = bool(entry.get("is_template") or host.endswith(".example"))
             items.append({
                 "id": entry["id"],
                 "name": str(entry.get("name") or entry["id"])[:80],
@@ -783,7 +791,11 @@ class PluginManager:
                 "official": bool(entry.get("official", False)),
                 "nsfw": bool(entry.get("nsfw", False)),
                 "tags": _clean_tags(entry.get("tags")),
-                "host": _host_of(str(entry.get("manifest_url") or entry.get("base_url") or entry.get("search_template") or "")),
+                "host": host,
+                "is_template": is_tpl,
+                "base_url": str(entry.get("base_url") or ""),
+                "search_template": str(entry.get("search_template") or ""),
+                "categories": str(entry.get("categories") or ""),
                 "source": entry.get("source") or "builtin",
                 "registry_url": str(entry.get("registry_url") or ""),
                 "registry_name": str(entry.get("registry_name") or ""),
@@ -1005,7 +1017,8 @@ class PluginManager:
 
         if not target:
             self.db.plugin_set_health(plugin_id, "error")
-            return {"ok": False, "status": "error", "latency_ms": 0, "http_status": None, "error": "URL ausente"}
+            return {"ok": False, "status": "error", "latency_ms": 0, "http_status": None,
+                    "error": "URL missing", "error_code": "url_missing"}
 
         t0 = time.monotonic()
         try:
@@ -1028,16 +1041,157 @@ class PluginManager:
                 "latency_ms": latency,
                 "http_status": resp.status_code,
                 "error": "" if ok else f"HTTP {resp.status_code}",
+                "error_code": "" if ok else "http_error",
             }
         except (PluginError, ValueError) as e:
             latency = int(round((time.monotonic() - t0) * 1000))
             self.db.plugin_set_health(plugin_id, "error")
+            raw_err = _redact_text(str(e), m)
+            code = "url_blocked" if "URL bloqueada" in raw_err or "blocked" in raw_err.lower() else "network_error"
             return {
                 "ok": False,
                 "status": "error",
                 "latency_ms": latency,
                 "http_status": None,
-                "error": _redact_text(str(e), m),
+                "error": raw_err,
+                "error_code": code,
+            }
+
+    def get_editable_manifest(self, plugin_id: str) -> dict:
+        self.sync_legacy()
+        rec = self.db.plugin_get(plugin_id)
+        if not rec:
+            raise KeyError(plugin_id)
+        m = copy.deepcopy(rec.get("manifest") or {})
+        has_apikey = bool(str(m.get("apikey") or "").strip())
+        m.pop("apikey", None)
+        m.pop("headers", None)
+        return {"id": rec["id"], "manifest": m, "has_apikey": has_apikey}
+
+    def save_manifest(self, plugin_id: str, manifest: dict, apikey: str = "") -> dict:
+        self.sync_legacy()
+        rec = self.db.plugin_get(plugin_id)
+        if not rec:
+            raise KeyError(plugin_id)
+        if not isinstance(manifest, dict):
+            raise PluginError("manifesto JSON inválido")
+        prev_m = rec.get("manifest") or {}
+        merged_raw = {**manifest, "id": rec["id"]}
+        eff_apikey = str(apikey or "").strip() or str(prev_m.get("apikey") or "")
+        validated = detect_and_validate_manifest(
+            merged_raw,
+            manifest_url=str(merged_raw.get("manifest_url") or rec.get("manifest_url") or ""),
+            scope_override=str(merged_raw.get("scope") or rec["scope"]),
+            allow_local=bool(merged_raw.get("local", prev_m.get("local", False))),
+            apikey=eff_apikey,
+            headers=prev_m.get("headers"),
+        )
+        if prev_m.get("stremio_aid"):
+            validated["stremio_aid"] = prev_m["stremio_aid"]
+            if validated.get("adapter") == "stremio":
+                scope_target = "anime" if validated["scope"] == "anime" else "cinema"
+                self.db.stremio_upsert(
+                    str(prev_m["stremio_aid"]),
+                    str(validated.get("manifest_url") or rec.get("manifest_url") or ""),
+                    validated["stremio_manifest"],
+                    scope=scope_target,
+                )
+        if prev_m.get("legacy_provider") and self.registry.get(plugin_id):
+            validated["legacy_provider"] = True
+            self.registry.save({
+                "id": plugin_id,
+                "name": validated["name"],
+                "url": str(validated.get("search_template") or validated.get("base_url") or ""),
+                "categories": str(validated.get("categories") or ""),
+                "apikey": eff_apikey,
+            }, update=True)
+        saved = self.db.plugin_upsert({
+            **rec,
+            "name": validated["name"],
+            "version": validated["version"],
+            "kind": validated["kind"],
+            "scope": validated["scope"],
+            "manifest_url": str(validated.get("manifest_url") or rec.get("manifest_url") or ""),
+            "manifest": validated,
+            "enabled": bool(rec["enabled"]),
+        })
+        return public_plugin(saved)
+
+    def reorder(self, plugin_id: str, direction: int, scope: str = "all") -> dict:
+        self.sync_legacy()
+        if direction not in (-1, 1):
+            raise PluginError("direction deve ser -1 ou 1")
+        all_rows = self.db.plugins_list(scope="all")
+        scoped = [r for r in all_rows if _scope_matches(r["scope"], scope)]
+        idx = next((i for i, r in enumerate(scoped) if r["id"] == plugin_id), -1)
+        if idx < 0:
+            raise KeyError(plugin_id)
+        target = idx + direction
+        if 0 <= target < len(scoped):
+            a_id, b_id = scoped[idx]["id"], scoped[target]["id"]
+            all_ids = [r["id"] for r in all_rows]
+            ia, ib = all_ids.index(a_id), all_ids.index(b_id)
+            all_ids[ia], all_ids[ib] = all_ids[ib], all_ids[ia]
+            self.db.plugin_reorder(all_ids)
+            # Sincroniza prioridade dos addons Stremio no Cinema/Animes
+            for sc_target in ("cinema", "anime"):
+                st_ids = [
+                    str((r.get("manifest") or {}).get("stremio_aid"))
+                    for r in self.db.plugins_list(scope=sc_target)
+                    if (r.get("manifest") or {}).get("stremio_aid")
+                ]
+                if st_ids:
+                    self.db.stremio_reorder(st_ids)
+        return self.list_installed(scope=scope)
+
+    async def test_search(self, plugin_id: str, query: str) -> dict:
+        self.sync_legacy()
+        rec = self.db.plugin_get(plugin_id)
+        if not rec:
+            raise KeyError(plugin_id)
+        q = str(query or "").strip()
+        if not q:
+            raise PluginError("query obrigatória")
+        prov = self._build_provider(rec)
+        if not prov:
+            raise PluginError("teste de busca disponível apenas para indexadores declarativos")
+        m = rec.get("manifest") or {}
+        t0 = time.monotonic()
+        try:
+            items = await prov.search(q)
+            latency = int(round((time.monotonic() - t0) * 1000))
+            preview = []
+            for it in (items or [])[:5]:
+                if isinstance(it, dict):
+                    t_val, s_val, sd_val = it.get("title"), it.get("size"), it.get("seeders")
+                else:
+                    t_val = getattr(it, "title", "")
+                    s_val = getattr(it, "size", "")
+                    sd_val = getattr(it, "seeders", None)
+                preview.append({
+                    "title": str(t_val or "")[:180],
+                    "size": str(s_val or ""),
+                    "seeders": sd_val,
+                })
+            return {
+                "ok": True,
+                "count": len(items or []),
+                "latency_ms": latency,
+                "items": preview,
+                "error": "",
+                "error_code": "",
+            }
+        except Exception as e:  # noqa: BLE001
+            latency = int(round((time.monotonic() - t0) * 1000))
+            raw_err = _redact_text(str(e), m)
+            code = "url_blocked" if "URL bloqueada" in raw_err or "blocked" in raw_err.lower() else "network_error"
+            return {
+                "ok": False,
+                "count": 0,
+                "latency_ms": latency,
+                "items": [],
+                "error": raw_err,
+                "error_code": code,
             }
 
     def delete(self, plugin_id: str) -> bool:
