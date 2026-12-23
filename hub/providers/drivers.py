@@ -5,6 +5,8 @@ Nenhum endereço de site aqui: a URL, os campos e a apikey vêm do perfil do usu
 from __future__ import annotations
 
 import datetime as dt
+import html
+import re
 import xml.etree.ElementTree as ET
 from urllib.parse import quote_plus
 
@@ -12,6 +14,8 @@ from ..scanner import normalize_title
 from .base import BaseProvider, ProviderError, ProviderResult, describe, magnet_hash, norm_hash, parse_size, to_int
 
 APIKEY_MARK = "{apikey}"
+_DESC_MAGNET_RX = re.compile(r'magnet:\?[^\s"\'<>]+', re.I)
+_DESC_SIZE_RX = re.compile(r'(?:size|tamanho)\s*:\s*([\d.,]+\s*[KMGT]?i?B)', re.I)
 JSON_FIELDS = {"title": "title", "size": "total_size", "seeders": "seeders", "leechers": "leechers",
                "magnet": "magnet_uri", "link": "torrent_url", "info_hash": "info_hash",
                "date": "timestamp", "page": "link", "files": "files"}
@@ -128,6 +132,16 @@ def parse_rss(content: bytes, provider: str = "", meta: str = "") -> list[Provid
         magnet = v.get("magneturl") or v.get("magneturi") or ""
         if not magnet and link.startswith("magnet:?"):
             magnet = link
+        desc_raw = v.get("description") or ""
+        if desc_raw:
+            if not magnet:
+                dm = _DESC_MAGNET_RX.search(desc_raw)
+                if dm:
+                    magnet = html.unescape(dm.group(0))
+            if not v.get("size") and not v.get("enclosure_length"):
+                ds = _DESC_SIZE_RX.search(desc_raw)
+                if ds:
+                    v["size"] = ds.group(1)
         seeders = v.get("seeders")
         leechers = v.get("leechers")
         if leechers is None and v.get("peers") and seeders is not None:

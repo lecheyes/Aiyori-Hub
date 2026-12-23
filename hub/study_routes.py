@@ -227,6 +227,7 @@ def register(
     own_engine,
     get_file,
     cinema_origin,
+    anilist_sync=None,
 ) -> None:
     """Registra rotas de glossário, progresso, explicações IA, caderno/SRS, TTS e favoritos."""
 
@@ -361,7 +362,20 @@ def register(
         if origin:
             db.cinema_progress_put(origin, fid, max(0.0, pos), max(0.0, dur))
         jobs.touch_file(fid)   # player aberto: o MP4 em uso não é limpo
-        return {"ok": True}
+        anilist_res = None
+        if anilist_sync is not None and not origin:
+            try:
+                res = await anilist_sync.handle_playback_progress(
+                    fid,
+                    max(0.0, pos),
+                    max(0.0, dur),
+                    stream_info=s.info if s else None,
+                )
+                if isinstance(res, dict) and res.get("triggered"):
+                    anilist_res = res
+            except Exception:  # noqa: BLE001 — sync externo nunca bloqueia o progresso local
+                pass
+        return {"ok": True, **({"anilist": anilist_res} if anilist_res else {})}
 
     # ---- Estudo (motor próprio do Hub) ---------------------------------------------
     @app.post("/api/explain")

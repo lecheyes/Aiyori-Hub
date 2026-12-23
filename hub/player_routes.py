@@ -8,7 +8,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from . import cinema_routes
@@ -16,7 +16,9 @@ from . import config as cfgmod
 from . import external_player as extmod
 from . import hls as hlsmod
 from . import media as mediamod
+from . import mediastream as msmod
 from . import network as netmod
+from . import platform_os
 from . import subtitles as submod
 from .cinema_stream import UrlSrc
 from .prewarm import Prewarm
@@ -32,6 +34,7 @@ def register(
     db,
     jobs,
     hls,
+    mediastream=None,
     streams,
     tq,
     ext_player,
@@ -757,6 +760,8 @@ def register(
 
     @app.post("/api/player/external/launch/{fid}")
     async def external_launch(fid: str, body: dict = Body(default={})):
+        if platform_os.is_headless():
+            raise HTTPException(400, "Player externo indisponível em modo headless.")
         f, p = get_file(fid)
         cfg = cfgmod.load_config()
         kind = str(body.get("player") or cfg.get("external_player") or "mpv")
@@ -865,6 +870,213 @@ def register(
             return {"ok": True, "ignored": "lan"}
         discord_rpc.clear()
         return {"ok": True}
+
+    # ---- Mediastream sob demanda (FFmpeg/HLS/fMP4 + legendas separadas) ----
+    if mediastream is not None:
+        @app.get("/api/episodes/{episode_id}/stream-info")
+        async def episode_stream_info(episode_id: str, audio_index: int | None = None):
+            _f, p = get_file(episode_id)
+            return await run_in_threadpool(mediastream.stream_info, p, audio_index)
+
+        @app.get("/api/episodes/{episode_id}/embedded-sub/{stream_index}")
+        async def episode_embedded_sub(episode_id: str, stream_index: int, format: str = "ass"):  # noqa: A002
+            fmt = str(format or "ass").strip().lower()
+            if fmt not in msmod.VALID_SUB_FORMATS:
+                raise HTTPException(400, "formato de legenda inválido (ass, vtt ou json)")
+            if stream_index < 0:
+                raise HTTPException(400, "índice de legenda inválido")
+            _f, p = get_file(episode_id)
+            info = await run_in_threadpool(mediastream.stream_info, p)
+            if not info.get("available"):
+                raise HTTPException(503, "ffmpeg/ffprobe indisponível")
+            track = next((t for t in info.get("subtitle_tracks") or [] if t.get("index") == stream_index), None)
+            if not track:
+                raise HTTPException(404, "faixa de legenda não encontrada")
+            if not track.get("text"):
+                raise HTTPException(422, "faixa de legenda em imagem não suportada")
+            ff = mediastream.ffmpeg_resolver()
+            if not ff:
+                raise HTTPException(503, "ffmpeg indisponível")
+            try:
+                sub_path, _out_fmt = await run_in_threadpool(
+                    msmod.extract_embedded_subtitle,
+                    p,
+                    episode_id,
+                    stream_index,
+                    str(track.get("codec") or ""),
+                    "vtt" if fmt == "vtt" else "ass",
+                    mediastream.root,
+                    ff,
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            except (RuntimeError, OSError) as exc:
+                raise HTTPException(500, str(exc)) from exc
+            raw_text = await run_in_threadpool(sub_path.read_text, "utf-8", "replace")
+            if fmt == "vtt":
+                return PlainTextResponse(raw_text, media_type="text/vtt; charset=utf-8")
+            if fmt == "json":
+                try:
+                    cues_list = await run_in_threadpool(msmod.parse_ass_cues, raw_text)
+                except Exception as exc:  # noqa: BLE001
+                    raise HTTPException(422, f"legenda ilegível: {exc}") from exc
+                return JSONResponse({"stream_index": stream_index, "codec": track.get("codec") or "", "cues": cues_list})
+            return PlainTextResponse(raw_text, media_type="text/plain; charset=utf-8")
+
+        @app.get("/api/mediastream/status")
+        async def mediastream_status():
+            cfg = cfgmod.load_config()
+            ff_ok = bool(mediastream.ffmpeg_resolver())
+            fp_ok = bool(mediastream.ffprobe_resolver())
+            pref = str(cfg.get("video_encoder") or "auto")
+            detected = mediamod.CPU_ENCODER
+            if ff_ok:
+                detected = await run_in_threadpool(mediamod.detect_encoder, "auto")
+            active = mediamod.CPU_ENCODER if pref == "cpu" else detected
+            with mediastream._lock:
+                active_sessions = len(mediastream.sessions)
+            cache_bytes = await run_in_threadpool(msmod.dir_bytes, mediastream.root)
+            return {
+                "ffmpeg_available": ff_ok,
+                "ffprobe_available": fp_ok,
+                "encoder_detected": mediamod.ENCODER_LABELS.get(detected, detected),
+                "encoder_active": mediamod.ENCODER_LABELS.get(active, active),
+                "encoder_preference": pref,
+                "lan_default_quality": str(cfg.get("mediastream_lan_quality") or "720p"),
+                "active_sessions": active_sessions,
+                "cache_bytes": cache_bytes,
+            }
+
+        @app.post("/api/mediastream/cleanup")
+        async def mediastream_cleanup():
+            return await run_in_threadpool(mediastream.cleanup)
+
+        @app.post("/api/mediastream/start")
+        async def mediastream_start(body: dict = Body(...)):
+            if not isinstance(body, dict):
+                raise HTTPException(400, "payload inválido")
+            episode_id = str(body.get("episode_id") or "").strip()
+            if not episode_id:
+                raise HTTPException(400, "episode_id obrigatório")
+            _f, p = get_file(episode_id)
+            quality = str(body.get("quality") or "source").strip().lower()
+            if quality not in msmod.QUALITIES:
+                raise HTTPException(400, "qualidade inválida (source, 1080p, 720p ou 480p)")
+            req_mode = str(body.get("mode") or "auto").strip().lower()
+            if req_mode not in msmod.VALID_MODES:
+                raise HTTPException(400, "modo inválido (auto, remux ou transcode)")
+            raw_start = body.get("start_seconds")
+            if raw_start is None:
+                start_seconds = 0.0
+            elif isinstance(raw_start, bool):
+                raise HTTPException(400, "start_seconds inválido")
+            else:
+                try:
+                    start_seconds = float(raw_start)
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(400, "start_seconds inválido") from exc
+                if start_seconds < 0:
+                    raise HTTPException(400, "start_seconds inválido")
+            raw_audio = body.get("audio_index")
+            audio_index: int | None = None
+            if raw_audio is not None:
+                if isinstance(raw_audio, bool):
+                    raise HTTPException(400, "audio_index inválido")
+                try:
+                    audio_index = int(raw_audio)
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(400, "audio_index inválido") from exc
+                if audio_index < 0:
+                    raise HTTPException(400, "audio_index inválido")
+
+            info = await run_in_threadpool(mediastream.stream_info, p, audio_index)
+            if not info.get("ffmpeg_available"):
+                raise HTTPException(503, "ffmpeg indisponível")
+            audio_tracks = info.get("audio_tracks") or []
+            if audio_index is not None and audio_tracks and not any(a["index"] == audio_index for a in audio_tracks):
+                raise HTTPException(400, "faixa de áudio inválida")
+            a_default = next((a for a in audio_tracks if a.get("default")), audio_tracks[0] if audio_tracks else None)
+            audio_selected = bool(audio_index is not None and a_default and audio_index != a_default["index"])
+            try:
+                sess = await run_in_threadpool(
+                    lambda: mediastream.start_session(
+                        episode_id,
+                        p,
+                        audio_index=audio_index,
+                        start_seconds=start_seconds,
+                        quality=quality,
+                        mode=req_mode,
+                        duration=float(info.get("duration") or 0.0),
+                        video_codec=str(info.get("video_codec") or ""),
+                        pix_fmt=str(info.get("pix_fmt") or ""),
+                        audio_codec=str(info.get("audio_codec") or ""),
+                        audio_selected=audio_selected,
+                    )
+                )
+            except RuntimeError as exc:
+                raise HTTPException(503, str(exc)) from exc
+            return {
+                "session_id": sess.sid,
+                "playlist_url": f"/api/mediastream/{sess.sid}/index.m3u8",
+                "stream_url": f"/api/mediastream/{sess.sid}/stream.mp4",
+                "mode": sess.mode,
+                "decision": sess.decision,
+                "audio_index": sess.audio_index,
+                "start_offset": sess.start_seconds,
+                "duration": sess.duration,
+                "quality": sess.quality,
+                "encoder": sess.encoder,
+            }
+
+        @app.get("/api/mediastream/{session_id}/index.m3u8")
+        async def mediastream_playlist(session_id: str):
+            sess = mediastream.get_session(session_id)
+            if not sess:
+                raise HTTPException(404, "sessão inexistente")
+            playlist = await run_in_threadpool(mediastream.get_playlist, sess)
+            return Response(
+                playlist,
+                media_type="application/vnd.apple.mpegurl",
+                headers={"Cache-Control": "no-store"},
+            )
+
+        @app.get("/api/mediastream/{session_id}/stream.mp4")
+        async def mediastream_fmp4(session_id: str):
+            sess = mediastream.get_session(session_id)
+            if not sess:
+                raise HTTPException(404, "sessão inexistente")
+            try:
+                gen = await run_in_threadpool(mediastream.open_fmp4_stream, sess)
+            except RuntimeError as exc:
+                raise HTTPException(503, str(exc)) from exc
+            return StreamingResponse(
+                gen,
+                media_type="video/mp4",
+                headers={"Cache-Control": "no-store"},
+            )
+
+        @app.post("/api/mediastream/{session_id}/stop")
+        async def mediastream_stop(session_id: str):
+            if not msmod.SID_RE.fullmatch(session_id or ""):
+                raise HTTPException(404, "sessão inexistente")
+            await run_in_threadpool(mediastream.stop_session, session_id)
+            return {"ok": True}
+
+        @app.get("/api/mediastream/{session_id}/{segment}")
+        async def mediastream_segment(session_id: str, segment: str):
+            sess = mediastream.get_session(session_id)
+            if not sess:
+                raise HTTPException(404, "sessão inexistente")
+            if msmod.validate_segment_name(segment) is None:
+                raise HTTPException(404, "segmento inválido")
+            seg_path = await run_in_threadpool(mediastream.get_segment, sess, segment)
+            if seg_path is None:
+                raise HTTPException(404, "segmento indisponível")
+            return FileResponse(
+                seg_path,
+                media_type="video/mp2t",
+                headers={"Cache-Control": "private, max-age=60"},
+            )
 
     return {
         "file_info": file_info,

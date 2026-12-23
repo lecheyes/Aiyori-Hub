@@ -378,10 +378,17 @@
 
   async function viewLists(view) {
     setBackdrop(null);
-    const [cfg, lib] = await Promise.all([api('/api/config'), api('/api/library')]);
+    const [cfg, lib, alSync] = await Promise.all([
+      api('/api/config'),
+      api('/api/library'),
+      api('/api/anilist/list').catch(() => null),
+    ]);
     syncLocalMediaMap(lib.entries);
-    const name = cfg.anilist.username;
-    const al = name ? await api(`/api/anilist/user?name=${encodeURIComponent(name)}`).catch((e) => ({ lists: [], error: e.message })) : null;
+    const syncedConnected = !!(alSync && alSync.status && alSync.status.connected);
+    const name = (syncedConnected && alSync.status.user && alSync.status.user.name) || cfg.anilist.username;
+    const al = (!syncedConnected && name)
+      ? await api(`/api/anilist/user?name=${encodeURIComponent(name)}`).catch((e) => ({ lists: [], error: e.message }))
+      : null;
 
     const sections = [{
       label: T('a.lib_local_n', { n: lib.entries.length }),
@@ -395,7 +402,32 @@
           h('a', { class: 'btn primary', href: '#/settings', text: T('a.config_folders') }))),
     }];
 
-    if (al && al.lists && al.lists.length) {
+    if (syncedConnected && Array.isArray(alSync.items) && alSync.items.length) {
+      const order = ['CURRENT', 'REPEATING', 'PLANNING', 'PAUSED', 'COMPLETED', 'DROPPED'];
+      const groups = new Map();
+      for (const it of alSync.items) {
+        const st = it.status || 'CURRENT';
+        if (!groups.has(st)) groups.set(st, []);
+        groups.get(st).push(it);
+      }
+      for (const st of order) {
+        const rows = groups.get(st);
+        if (!rows || !rows.length) continue;
+        sections.push({
+          label: `${T(`al.status_${st}`)} (${rows.length})`,
+          render: () => rows.map((e) => mediaCard({
+            id: e.anilist_id,
+            title: { english: e.title, romaji: e.title },
+            coverImage: e.cover ? { large: e.cover, medium: e.cover } : null,
+            episodes: e.total_episodes,
+          }, {
+            badge: `${e.progress}${e.total_episodes ? '/' + e.total_episodes : ''}${e.pending ? ' · ' + T('al.pending_badge') : ''}`,
+            progress: e.progress && e.total_episodes ? e.progress / e.total_episodes : 0,
+            watchedCount: e.progress || 0,
+          })),
+        });
+      }
+    } else if (al && al.lists && al.lists.length) {
       for (const l of al.lists) {
         sections.push({
           label: `${LIST_NAMES[l.status] || l.name} (${l.entries.length})`,
@@ -411,7 +443,7 @@
         label: name ? `AniList (${name})` : 'AniList',
         render: () => h('div', { class: 'empty glass disc-empty' },
           h('p', { text: name ? (al && al.error ? T('a.anilist_down', { err: al.error }) : T('a.lists_empty')) : T('a.lists_hint') }),
-          h('a', { class: 'btn primary', href: '#/settings', text: T('a.config_anilist') })),
+          h('a', { class: 'btn primary', href: '#/settings?tab=library', text: T('a.config_anilist') })),
       });
     }
 

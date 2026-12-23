@@ -10,7 +10,8 @@
     wantPlay: true, idleTimer: 0, prepTimer: 0, prepReq: 0, audio: null, src: 'en', target: 'pt-BR', title: '', cueReq: 0,
     vocabMap: new Map(), prewarmed: false, pw: null, shadowing: false, shadowDelay: 'auto', shadowTimer: 0, shadowWaitCue: -1,
     autoNextTriggered: false, autoNextTimer: 0, autoNext: null, autoNextNotified: false, autoNextToastTimer: 0, stallTimer: 0, stallRecoverTimer: 0, stalledSent: false,
-    cueLoading: false, cueSeekPending: false, discordSeekTimer: 0 };
+    cueLoading: false, cueSeekPending: false, discordSeekTimer: 0, anilistNotified: new Set(),
+    ms: null, streamInfo: null, msFallbackTried: false, msUsingDirect: false };
   const LS_VOL = 'aiyori-hub-volume';
   const AUDIO_LS = 'aiyori-hub-audio';
   const ISO = { jpn: 'ja', eng: 'en', por: 'pt', spa: 'es', fre: 'fr', fra: 'fr', ger: 'de', deu: 'de', ita: 'it', kor: 'ko', chi: 'zh', zho: 'zh', rus: 'ru' };
@@ -43,8 +44,38 @@
   const menu = window.AiyoriMenu;
   const prefs = window.AiyoriPrefs;
   const v = () => $('pl-video');
+  const playTime = () => ((S.ms && S.ms.kind === 'fmp4') ? S.ms.offset : 0) + (v().currentTime || 0);
+  const playDuration = () => {
+    if (S.ms && S.ms.duration > 0) return S.ms.duration;
+    const vd = v().duration;
+    if (Number.isFinite(vd) && vd > 0) return vd;
+    return (S.info && S.info.duration) || 0;
+  };
+  function seekTo(targetSec) {
+    const dur = playDuration();
+    const clamped = Math.max(0, dur > 0 ? Math.min(dur, targetSec) : targetSec);
+    if (S.ms && S.ms.kind === 'fmp4') {
+      const vid = v();
+      const buf = vid.buffered;
+      let localEnd = 0;
+      for (let i = 0; i < buf.length; i++) {
+        if (buf.start(i) <= (vid.currentTime || 0) + 0.5 && buf.end(i) >= (vid.currentTime || 0)) {
+          localEnd = buf.end(i);
+          break;
+        }
+      }
+      if (clamped >= S.ms.offset && clamped <= S.ms.offset + Math.max(0, localEnd - 0.5)) {
+        vid.currentTime = clamped - S.ms.offset;
+        return;
+      }
+      S.wantPlay = !vid.paused;
+      startMediastream(clamped, ++S.prepReq, S.ms.requestedMode);
+      return;
+    }
+    v().currentTime = clamped;
+  }
   // tempo na legenda = tempo do vídeo − sincronia (positiva atrasa a legenda)
-  const cueTime = () => v().currentTime - look.offset();
+  const cueTime = () => playTime() - look.offset();
   const videoTime = (t) => Math.max(0, t + look.offset());
   // celular/tela pequena: explicação, Aa e Legendas viram bottom sheets dentro de #player (vale em tela cheia e paisagem)
   const sheetMode = () => window.matchMedia('(max-width: 767px), (max-height: 540px)').matches;
@@ -74,6 +105,7 @@
     S.aux = []; S.acur = -1; S.auxInfo = null; S.track = ''; S.lastTrack = ''; S.mediaId = null; S.skipped = new Set();
     S.prewarmed = false; dropPrewarm(); S.shadowWaitCue = -1; clearShadowTimer();
     S.autoNextTriggered = false; dropAutoNext();
+    S.streamInfo = null; S.msFallbackTried = false; S.msUsingDirect = false; setStreamBadge('');
     api('/api/vocab').then((d) => { if (req === S.openReq) { syncVocabMap(d.items); renderCue(); } }).catch(() => {});
     look.bindFile(fileId); updateCcButton();
     $('player').hidden = false;
@@ -98,6 +130,13 @@
     $('pl-keep').hidden = !S.cinema; $('pl-keep').disabled = false;
     $('pl-ep').textContent = f.episode != null ? T('p.episode', { n: f.episode }) : (S.info.origin ? '' : f.name);
     episodeTitle(req, f);
+    if (!S.cinema && !S.info.origin) {
+      try {
+        const si = await api(`/api/episodes/${fileId}/stream-info`);
+        if (req !== S.openReq) return;
+        S.streamInfo = si || null;
+      } catch { S.streamInfo = null; }
+    }
     const list = (S.info && S.info.audio) || [];
     const valid = (idx) => idx != null && list.some((a) => a.index === idx);
     const chosen = valid(S.info.saved_audio) ? S.info.saved_audio
@@ -105,6 +144,17 @@
     const defA = list.length ? defaultAudio() : null;
     S.audio = (chosen != null && defA && chosen === defA.index) ? null : (chosen != null ? chosen : null);
     bar.setChapters(S.info.chapters, S.info.duration);
+    if (!S.cinema && !S.info.origin) {
+      api(`/api/episodes/${fileId}/skip-times`).then((r) => {
+        if (req !== S.openReq || !S.info) return;
+        const segs = (r && r.segments) || [];
+        if (!segs.length) return;
+        S.info.chapters = mergeSkipTimeline(S.info.chapters || [], segs, S.info.duration || v().duration || 0);
+        bar.setChapters(S.info.chapters, S.info.duration);
+        menu.refresh();
+        updateSkip();
+      }).catch(() => {});
+    }
     syncEpisodeButtons(); menu.refresh();
     S.startPos = f.position > 5 && (!f.duration || f.position / f.duration < 0.95) ? f.position : 0;
     await startVideo(S.startPos);
@@ -135,7 +185,10 @@
     S.prepReq++; S.openReq++; S.cueReq++;
     stopCueChain();
     stopHls();
+    stopMediastream();
     stopCinema();
+    setStreamBadge('');
+    S.streamInfo = null; S.msFallbackTried = false; S.msUsingDirect = false;
     clearTimeout(S.prepTimer); clearInterval(S.saveTimer);
     clearTimeout(S.discordSeekTimer); S.discordSeekTimer = 0;
     clearAutoNextTimers(); dropAutoNext();
@@ -154,8 +207,8 @@
     const isCinema = Boolean(S.cinema || o);
     const kind = o ? (o.type === 'series' ? 'series' : 'movie') : (isCinema ? 'movie' : 'anime');
     const vid = v();
-    const duration = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : (S.info.duration || f.duration || 0);
-    const position = Number.isFinite(vid.currentTime) ? vid.currentTime : 0;
+    const duration = playDuration() || f.duration || 0;
+    const position = playTime();
     const paused = event === 'pause' ? true : (event === 'play' ? false : Boolean(vid.paused));
     return {
       kind,
@@ -287,7 +340,7 @@
 
   function setAudio(index) {
     if (index === currentAudio()) return;
-    const at = v().currentTime; S.wantPlay = !v().paused;
+    const at = playTime(); S.wantPlay = !v().paused;
     S.audio = defaultAudio() && index === defaultAudio().index ? null : index;
     saveLocalAudio(S.file, index);
     api(`/api/files/${S.file}/audio`, { method: 'POST', body: { audio: index } }).catch(() => {});
@@ -604,14 +657,152 @@
     return true;
   }
 
+  function setStreamBadge(kind) {
+    const el = $('pl-stream-badge');
+    if (!el) return;
+    el.classList.remove('is-remux', 'is-transcode');
+    if (!kind) { el.hidden = true; el.textContent = ''; return; }
+    const map = { direct: 'ms.badge_direct', remux: 'ms.badge_remux', transcode: 'ms.badge_transcode' };
+    el.textContent = T(map[kind] || 'ms.badge_direct');
+    if (kind === 'remux') el.classList.add('is-remux');
+    else if (kind === 'transcode') el.classList.add('is-transcode');
+    el.hidden = false;
+  }
+
+  function stopMediastream() {
+    const ms = S.ms; S.ms = null;
+    if (!ms) return;
+    if (ms.inst) { try { ms.inst.destroy(); } catch { /* já destruído */ } }
+    api(`/api/mediastream/${ms.sessionId}/stop`, { method: 'POST', keepalive: true }).catch(() => {});
+  }
+  window.addEventListener('pagehide', () => {
+    if (S.ms && navigator.sendBeacon) navigator.sendBeacon(`/api/mediastream/${S.ms.sessionId}/stop`);
+  });
+
+  function effectiveVideoQuality() {
+    const p = prefs.get();
+    const q = p.video_quality || 'source';
+    if (!prefs.isLocal() && q === 'source') {
+      const cfg = prefs.config() || {};
+      if (cfg.mediastream_lan_quality && cfg.mediastream_lan_quality !== 'source') return cfg.mediastream_lan_quality;
+    }
+    return q;
+  }
+
+  async function startMediastream(at, req, forcedMode = null) {
+    stopHls();
+    stopMediastream();
+    S.msUsingDirect = false;
+    const fid = S.file;
+    const audio = currentAudio();
+    const quality = effectiveVideoQuality();
+    const mode = forcedMode || (quality !== 'source' ? 'transcode' : 'auto');
+    loadingText(T('ms.starting'));
+    let res;
+    try {
+      res = await api('/api/mediastream/start', {
+        method: 'POST',
+        body: {
+          episode_id: fid,
+          audio_index: audio,
+          start_seconds: Math.max(0, Number(at || 0)),
+          quality,
+          mode,
+        },
+      });
+    } catch (e) {
+      if (req === S.prepReq) { loadingText(null); note(e.message || T('p.cannot_play')); }
+      return false;
+    }
+    if (req !== S.prepReq) {
+      api(`/api/mediastream/${res.session_id}/stop`, { method: 'POST', keepalive: true }).catch(() => {});
+      return true;
+    }
+    const engine = await hlsEngine();
+    if (req !== S.prepReq) {
+      api(`/api/mediastream/${res.session_id}/stop`, { method: 'POST', keepalive: true }).catch(() => {});
+      return true;
+    }
+    const vid = v(); dropMeta();
+    const kind = engine ? 'hls' : 'fmp4';
+    S.ms = {
+      sessionId: res.session_id,
+      kind,
+      offset: kind === 'fmp4' ? Number(res.start_offset || 0) : 0,
+      duration: Number(res.duration || (S.info && S.info.duration) || 0),
+      mode: res.mode,
+      requestedMode: mode,
+      quality: res.quality,
+      inst: null,
+    };
+    setStreamBadge(res.mode === 'transcode' ? 'transcode' : 'remux');
+    S.onMeta = () => {
+      S.onMeta = null;
+      loadingText(null);
+      if (kind === 'hls' && at) vid.currentTime = at;
+      vid.playbackRate = prefs.get().speed;
+      if (S.wantPlay) vid.play().catch(() => { note(T('p.click_play'), 4000); wake(); });
+      else wake();
+    };
+    vid.addEventListener('loadedmetadata', S.onMeta, { once: true });
+    if (engine === 'hlsjs') {
+      const inst = new window.Hls({ startPosition: at || -1 });
+      S.ms.inst = inst;
+      inst.on(window.Hls.Events.ERROR, (_e, d) => { if (d.fatal) { loadingText(null); note(T('p.cannot_play')); } });
+      inst.loadSource(res.playlist_url); inst.attachMedia(vid);
+    } else if (engine === 'native') {
+      vid.src = res.playlist_url;
+    } else {
+      vid.src = res.stream_url;
+      bar.setSource('');
+    }
+    clearInterval(S.saveTimer);
+    S.saveTimer = setInterval(saveProgress, 10000);
+    return true;
+  }
+
   async function startVideo(at) {
     if (!S.file) return;                  // player fechado antes do preparo começar
     stopHls();
+    stopMediastream();
+    S.msUsingDirect = false;
     const audio = S.audio;
     const q = `?${audio != null ? `audio=${audio}&` : ''}caps=${clientCaps()}`;
     clearTimeout(S.prepTimer);
     const req = ++S.prepReq;              // fechar ou trocar o áudio descarta respostas antigas
     const base = `/api/files/${S.file}`;
+    const isLocalFile = !S.cinema && !(S.info && S.info.origin);
+    if (isLocalFile && S.streamInfo) {
+      const vMode = prefs.get().video_mode || 'auto';
+      const vQuality = effectiveVideoQuality();
+      const dec = S.streamInfo.decision || 'direct';
+      const canMs = !!S.streamInfo.available;
+      if (canMs && (vMode === 'hls' || vQuality !== 'source' || (vMode === 'auto' && (dec === 'remux' || dec === 'transcode')) || (vMode === 'auto' && S.audio != null))) {
+        const started = await startMediastream(at, req, vMode === 'hls' ? 'auto' : null);
+        if (started) return;
+        if (req !== S.prepReq) return;
+      } else if (vMode === 'direct' || (vMode === 'auto' && dec === 'direct' && S.audio == null)) {
+        if (S.info && S.info.mode === 'direct') {
+          loadingText(null);
+          S.msUsingDirect = true;
+          setStreamBadge('direct');
+          const vid = v(); dropMeta();
+          S.onMeta = () => {
+            S.onMeta = null;
+            if (at) vid.currentTime = at;
+            vid.playbackRate = prefs.get().speed;
+            if (S.wantPlay) vid.play().catch(() => { note(T('p.click_play'), 4000); wake(); });
+            else wake();
+          };
+          vid.addEventListener('loadedmetadata', S.onMeta, { once: true });
+          vid.src = `${base}/stream${q}`;
+          bar.setSource(vid.src);
+          clearInterval(S.saveTimer);
+          S.saveTimer = setInterval(saveProgress, 10000);
+          return;
+        }
+      }
+    }
     const needHls = !S.info || S.info.mode === 'transcode'
       || (S.info.cinema && (audio != null || S.info.mode !== 'direct'));
     if (needHls && await startHls(at, req, q)) return;
@@ -661,24 +852,42 @@
   }
 
   function saveProgress() {
-    const vid = v();
-    if (!S.file || !vid.duration || !isFinite(vid.duration)) return;
-    S.saving = api('/api/progress', { method: 'POST', body: { file_id: S.file, position: vid.currentTime, duration: vid.duration }, keepalive: true }).catch(() => {});
+    const dur = playDuration();
+    if (!S.file || !dur || !isFinite(dur)) return;
+    S.saving = api('/api/progress', { method: 'POST', body: { file_id: S.file, position: playTime(), duration: dur }, keepalive: true })
+      .then((res) => {
+        const al = res && res.anilist;
+        if (!al || !al.triggered) return;
+        const ep = al.progress;
+        if (al.token_expired) toast(T('al.toast_expired', { ep }), 'bad');
+        else if (al.queued) toast(T('al.toast_queued', { ep }), '');
+        else if (al.synced) toast(T('al.toast_synced', { ep }), 'ok');
+      })
+      .catch(() => {});
+    return S.saving;
   }
 
   // ---------- legendas ----------
   function tick() {
     if (!S.file) return;
     const vid = v();
-    const done = vid.duration ? vid.currentTime / vid.duration : 0;
-    if (!S.autoNextTriggered && vid.duration > 30 && done >= 0.45) {
+    const dur = playDuration();
+    const curPos = playTime();
+    const done = dur ? curPos / dur : 0;
+    if (!S.autoNextTriggered && dur > 30 && done >= 0.45) {
       S.autoNextTriggered = true;
       triggerAutoNext(done);
     }
     // 70% ou menos de 4 min restantes (nunca antes de 30%, para vídeos curtos)
-    if (!S.prewarmed && vid.duration > 30 && done >= 0.3 && (done >= 0.7 || vid.duration - vid.currentTime < 240)) {
+    if (!S.prewarmed && dur > 30 && done >= 0.3 && (done >= 0.7 || dur - curPos < 240)) {
       S.prewarmed = true;
       startPrewarm();
+    }
+    // Sincronização automática AniList (apenas animes, uma vez por episódio por sessão aos >= 85%)
+    if (!S.cinema && !(S.info && S.info.origin) && S.mediaId && S.info && S.info.file && S.info.file.episode != null
+        && dur > 30 && done >= 0.85 && !S.anilistNotified.has(S.file)) {
+      S.anilistNotified.add(S.file);
+      saveProgress();
     }
     const t = cueTime() + 0.05;
     if (checkShadowing(vid, t)) return;
@@ -713,14 +922,39 @@
     renderCue(); updateSkip(); updateCcButton();
   }
 
-  /** Só capítulos nomeados como abertura/encerramento. O automático pula uma vez; se voltar, vira botão. */
+  const skipSegKey = (ch) => (ch ? `${ch.kind}:${Math.round(ch.start)}` : '');
+
+  function mergeSkipTimeline(baseChapters, segments, duration) {
+    const skips = (segments || [])
+      .filter((s) => s && typeof s.start === 'number' && typeof s.end === 'number' && s.end > s.start && s.type)
+      .map((s) => ({
+        start: Math.max(0, s.start),
+        end: duration > 0 ? Math.min(s.end, duration) : s.end,
+        title: s.title || '',
+        kind: s.type,
+        source: s.source || 'aniskip',
+      }))
+      .filter((s) => s.end - s.start >= 1);
+    if (!skips.length) return baseChapters || [];
+    const skipKinds = new Set(skips.map((s) => s.kind));
+    const kept = (baseChapters || []).filter((c) => c && !skipKinds.has(c.kind) && !skips.some((s) => c.start < s.end && c.end > s.start));
+    return [...kept, ...skips].sort((a, b) => a.start - b.start);
+  }
+
+  /** Capítulos embutidos e trechos AniSkip (op/ed/recap/preview). O automático pula uma vez; se voltar, vira botão. */
   function updateSkip() {
-    const b = $('pl-skip'); const t = v().currentTime; const mode = prefs.get().skip_mode;
+    const b = $('pl-skip'); const t = playTime(); const mode = prefs.get().skip_mode;
     const ch = S.file && mode !== 'off' ? bar.chapterAt(t) : null;
-    if (!ch || ch.kind === 'episode' || t > ch.end - 1) { if (!b.hidden) b.hidden = true; return; }
-    const name = ch.kind === 'op' ? T('p.skip_intro') : T('p.skip_outro');
-    if (mode === 'auto' && !S.skipped.has(ch.start) && !v().paused && !bar.isDragging()) {
-      S.skipped.add(ch.start); b.hidden = true; v().currentTime = ch.end;
+    if (!ch || ch.kind === 'episode' || t < ch.start || t >= ch.end - 0.5) { if (!b.hidden) b.hidden = true; return; }
+    const name = ch.kind === 'op' ? T('p.skip_intro')
+      : ch.kind === 'ed' ? T('p.skip_outro')
+      : ch.kind === 'recap' ? T('p.skip_recap')
+      : ch.kind === 'preview' ? T('p.skip_preview')
+      : T('p.skip_intro');
+    const segKey = skipSegKey(ch);
+    const canAuto = mode === 'auto' && (ch.kind === 'op' || ch.kind === 'ed');
+    if (canAuto && !S.skipped.has(segKey) && !v().paused && !bar.isDragging()) {
+      S.skipped.add(segKey); b.hidden = true; seekTo(ch.end);
       note(T('p.skipping', { name }), 2000);
       return;
     }
@@ -808,8 +1042,8 @@
       const wasIdle = $('player').classList.contains('idle');
       if (now - lastTap < 280) {                   // duplo toque
         clearTimeout(tapTimer); lastTap = 0;
-        if (x < 0.4) { v().currentTime = Math.max(0, v().currentTime - 10); seekFlash('l', -10); }
-        else if (x > 0.6) { v().currentTime = Math.min(v().duration || Infinity, v().currentTime + 10); seekFlash('r', 10); }
+        if (x < 0.4) { seekTo(playTime() - 10); seekFlash('l', -10); }
+        else if (x > 0.6) { seekTo(playTime() + 10); seekFlash('r', 10); }
         else v().paused ? v().play() : v().pause();
         if (!v().paused) wake();
         return;
@@ -860,9 +1094,20 @@
   function initControls(vid) {
     try { const saved = JSON.parse(localStorage.getItem(LS_VOL)); if (saved) { vid.volume = saved.volume; vid.muted = !!saved.muted; } } catch { /* volume padrão */ }
     // quem solta a barra dentro de uma abertura quis ir para lá: vira botão, sem pulo automático
-    bar.init(vid, { onWake: wake, onSeekEnd: (t) => { const ch = bar.chapterAt(t); if (ch) S.skipped.add(ch.start); updateSkip(); } });
+    bar.init(vid, {
+      onWake: wake,
+      getTime: playTime,
+      getDuration: playDuration,
+      onSeek: (t) => seekTo(t),
+      onSeekEnd: (t) => { const ch = bar.chapterAt(t); if (ch) S.skipped.add(skipSegKey(ch)); updateSkip(); },
+    });
     menu.init({
       tracks: trackOptions, track: () => S.track, setTrack, audios: audioOptions, audio: currentAudio, setAudio,
+      hasMediastream: () => Boolean(S.file && !S.cinema && !(S.info && S.info.origin)),
+      videoMode: () => prefs.get().video_mode || 'auto',
+      setVideoMode: (m) => { prefs.set({ video_mode: m }); if (S.file) { S.msFallbackTried = false; startVideo(playTime()); } },
+      videoQuality: () => prefs.get().video_quality || 'source',
+      setVideoQuality: (q) => { prefs.set({ video_quality: q }); if (S.file) { S.msFallbackTried = false; startVideo(playTime()); } },
       chapters: () => (S.info && S.info.chapters) || [], delay: look.delay, setDelay: look.set,
       openCc, openLook: () => { closeCc(); closeQueue(); look.togglePanel(); wake(); },
       openHelp: () => { if (window.AiyoriShortcuts) window.AiyoriShortcuts.openModal($('player')); else $('pl-helpbox').hidden = false; },
@@ -914,7 +1159,7 @@
     $('pl-prevep').addEventListener('click', () => switchTo(neighbor(-1)));
     $('pl-nextep').addEventListener('click', () => switchTo(neighbor(1)));
     $('pl-queuebtn').addEventListener('click', toggleQueue);
-    $('pl-skip').addEventListener('click', () => { S.skipped.add(bar.chapterAt(vid.currentTime)?.start); vid.currentTime = S.skipTo; $('pl-skip').hidden = true; });
+    $('pl-skip').addEventListener('click', () => { const ch = bar.chapterAt(playTime()); if (ch) S.skipped.add(skipSegKey(ch)); seekTo(S.skipTo); $('pl-skip').hidden = true; });
     const pip = $('pl-pip');
     pip.hidden = !document.pictureInPictureEnabled;
     pip.addEventListener('click', async () => {
@@ -962,7 +1207,7 @@
       };
       const handlers = {
         play: togglePlay, play_alt: togglePlay,
-        seek_back: () => { v().currentTime -= 5; }, seek_fwd: () => { v().currentTime += 5; },
+        seek_back: () => { seekTo(playTime() - 5); }, seek_fwd: () => { seekTo(playTime() + 5); },
         vol_up: () => { v().volume = Math.min(1, v().volume + 0.1); },
         vol_down: () => { v().volume = Math.max(0, v().volume - 0.1); },
         speed_down: () => stepSpeed(-1), speed_up: () => stepSpeed(1),
@@ -970,6 +1215,7 @@
         cc: toggleCc, student: () => prefs.set({ student_mode: !S.student }), shadowing: toggleShadowing,
         repeat, prev_cue: () => jump(-1), next_cue: () => jump(1), save_phrase: () => saveVocab(''),
         invert: () => prefs.set({ invert: !S.invert }),
+        skip_segment: () => { const b = $('pl-skip'); if (!b.hidden) b.click(); },
         next_unwatched: () => { const u = nextUnwatched(); if (u) switchTo(u); else window.AiyoriHub.toast(T('p.all_watched')); },
         next_ep: () => switchTo(neighbor(1)), prev_ep: () => switchTo(neighbor(-1)),
         mute: toggleMute, fullscreen, help: () => sc.openModal($('player')),
@@ -995,7 +1241,15 @@
     vid.addEventListener('seeked', () => { clearShadowTimer(); S.shadowWaitCue = -1; tick(); sendDiscordPresence('seek'); if (S.cueChain) refreshCues(); else if (S.cueLoading) S.cueSeekPending = true; });
     vid.addEventListener('pause', () => { saveProgress(); wake(); sendDiscordPresence('pause'); });
     vid.addEventListener('ended', onEnded);
-    vid.addEventListener('error', () => { if (S.file && vid.getAttribute('src')) note(T('p.cannot_play'), 6000); });
+    vid.addEventListener('error', () => {
+      if (!S.file || !vid.getAttribute('src')) return;
+      if (S.msUsingDirect && !S.msFallbackTried && S.streamInfo && S.streamInfo.available) {
+        S.msFallbackTried = true;
+        startMediastream(playTime(), ++S.prepReq, 'transcode');
+        return;
+      }
+      note(T('p.cannot_play'), 6000);
+    });
     $('pl-close').addEventListener('click', exitEpisode);
     $('pl-helpbox').addEventListener('click', () => { $('pl-helpbox').hidden = true; });
     $('pl-cc').addEventListener('click', toggleCc);

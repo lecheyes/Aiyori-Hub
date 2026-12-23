@@ -8,7 +8,7 @@ Local-first desktop hub for watching anime, movies, and series with dual subtitl
 [![Tauri v2](https://img.shields.io/badge/Desktop-Tauri%20v2-24C8DB?logo=tauri&logoColor=white)](https://v2.tauri.app/)
 [![Python 3.12 / FastAPI](https://img.shields.io/badge/Backend-Python%203.12%20%7C%20FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 
-[Português (BR)](README.pt-BR.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[Português (BR)](README.pt-BR.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Architecture](docs/ARCHITECTURE.md) · [Docker](docs/DOCKER.md) · [Migration](docs/MIGRATION.md)
 
 ## Screenshots
 
@@ -26,7 +26,10 @@ Local-first desktop hub for watching anime, movies, and series with dual subtitl
 
 ## Key Features
 
-- **Desktop App (Tauri v2 + Python sidecar):** Windows NSIS installer with native system tray, managed sidecar lifecycle (`--onedir` via Job Object), in-app one-click signed auto-updater with safe sidecar shutdown (`latest.json` + `SHA256SUMS.txt`), and a one-click `aria2c` installer.
+- **Desktop App (Tauri v2 + Python sidecar) & Headless Docker:** Cross-platform desktop builds (Windows NSIS, Linux `.AppImage`/`.deb`, macOS `.dmg`/`.app.tar.gz`) with native system tray, managed sidecar lifecycle (`--onedir`), in-app one-click signed auto-updater (`latest.json` + `SHA256SUMS.txt`), one-click `aria2c` installer, and headless Docker support (`Dockerfile` / `docker-compose.yml`).
+- **Bidirectional AniList OAuth Sync (opt-in):** Automatic progress sync at `>= 85%` watched, rewatch downgrade protection, and an offline retry queue.
+- **On-Demand Mediastream & Smart Playback:** FFmpeg/HLS & fMP4 mediastream with separated `.ass`/`.srt` subtitles (no burn-in, preserving Study/Spoiler mode), local AniSkip + MKV chapters Skip OP/ED (`Shift+S`), and Jikan Filler/Recap badges.
+- **Unified Plugins Tab (`#/plugins` & `#/movies/plugins`):** Declarative Anime indexers and Stremio addons managed in one place.
 - **LAN Mobile Remote (`#/remote`):** Opt-in local-network PWA paired via QR code or 6-digit PIN (`/pair`). Streams live video from the browser companion over WebRTC up to `1080p` (`1080p | 720p | 480p`), syncs dual subtitles in real time, and sends playback/episode commands over `/ws/remote`.
 - **Crunchyroll Catalog & Playback Controls on Mobile:** Browse *Continue Watching*, *My List*, **Explore** (*Popular*, *New*, *Simulcast*, genre selector, and *Load more*), *Search*, and *Seasons → Episodes* drill-down from your phone. Switch audio versions, source subtitle tracks, and AI target languages directly from `#/remote`, plus **Skip Intro** with automatic `+1:30` Bitmovin fallback.
 - **Unified Search Autocomplete:** Instant, race-safe search suggestions in both Anime (AniList) and Cinema (TMDB / addons) modes with full keyboard navigation (`ArrowUp`/`ArrowDown`/`Enter`/`Escape`) and strict mode isolation.

@@ -4,7 +4,7 @@
  * Progresso e palavras salvas sem rede entram numa fila e vão para POST /api/offline/sync ao reconectar. */
 'use strict';
 
-const SW_VERSION = '1.0.0-r26';
+const SW_VERSION = '1.0.0-r30';
 const SHELL = `aiyori-shell-${SW_VERSION}`;
 const API = `aiyori-api-${SW_VERSION}`;
 const OFF = 'aiyori-offline-v1';   // fixo: guarda mídias salvas e /__offline/pending (nunca invalidar em upgrades de shell)
@@ -79,7 +79,8 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
   const p = url.pathname;
-  if (p.startsWith('/api/offline/') || p.startsWith('/ws/') || p === '/pair' || p === '/sw.js') return;
+  if (p.startsWith('/api/offline/') || p.startsWith('/api/mediastream/') || p.includes('/embedded-sub/')
+      || /\.(m3u8|ts|m4s)$/i.test(p) || p.startsWith('/ws/') || p === '/pair' || p === '/sw.js') return;
   const m = FILE.exec(p);
   if (m) {
     const sub = m[2] || '';

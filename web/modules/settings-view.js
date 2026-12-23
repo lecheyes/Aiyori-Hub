@@ -179,6 +179,7 @@
     const ai = engineSettings(cfg, st, () => save());
     const dl = downloadsSettings(cfg, st);
     const video = videoSettings(cfg);
+    const msPanel = mediastreamSettings(cfg);
     const subs = subtitleSettings(cfg);
     const tts = ttsSettings(cfg);
     const extPl = extPlayerSettings(cfg);
@@ -229,6 +230,7 @@
           audio_preference: dl.audioPref(),
           downloads: dl.value(),
           ...video.value(),
+          ...msPanel.value(),
           subtitles: subs.value(),
           tts: tts.value(),
           ...extPl.value(),
@@ -244,6 +246,7 @@
         ai.sync();
         toast(T('set.saved'), 'ok');
         video.refresh();
+        msPanel.refresh();
         subs.sync();
         tts.sync();
         discord.sync();
@@ -268,21 +271,32 @@
     const prewarm = h('input', { id: 'cfg-prewarm-next', type: 'checkbox' });
     prewarm.checked = (cfg.is_local ? cfg.player : window.AiyoriPrefs.get()).prewarm_next !== false;
     prewarm.addEventListener('change', () => window.AiyoriPrefs.set({ prewarm_next: prewarm.checked }));
+    const autoSkip = h('input', { id: 'cfg-auto-skip', type: 'checkbox' });
+    autoSkip.checked = (cfg.is_local ? cfg.player : window.AiyoriPrefs.get()).skip_mode === 'auto';
+    autoSkip.addEventListener('change', () => window.AiyoriPrefs.set({ skip_mode: autoSkip.checked ? 'auto' : 'button' }));
     const tabs = settingsTabs([
       ['appearance', 'set.tab.appearance', [uiLanguagePanel(), appearancePanel,
         cfg.is_local ? panel(T('set.welcome'), h('p', { class: 'muted', text: T('set.welcome_d') }),
           h('button', { class: 'btn', type: 'button', id: 'cfg-onboarding', text: T('set.redo'), onclick: () => window.AiyoriOnboarding.open() })) : null]],
       ['player', 'set.tab.player', [
         panel(T('set.playback'), h('label', { class: 'inline' }, prewarm, h('span', { text: T('set.prewarm_next') })),
-          h('small', { class: 'muted', text: T('set.prewarm_next_d') })), extPl.el, tts.el,
+          h('small', { class: 'muted', text: T('set.prewarm_next_d') }),
+          h('label', { class: 'inline' }, autoSkip, h('span', { text: T('set.auto_skip') })),
+          h('small', { class: 'muted', text: T('set.auto_skip_d') })), extPl.el, tts.el,
         panel(T('set.study'), field(T('set.translate_to'), target, T('set.translate_to_help'))), subs.el]],
       ['engine', 'set.tab.engine', [ai.el]],
       ['library', 'set.tab.library', [panel(T('set.library'), field(T('set.paths'), paths, T('set.paths_help'))),
-        panel('AniList', field(T('set.anilist_user'), user)),
+        anilistSyncPanel(user, cfg.is_local),
         panel(T('set.tmdb_title'), field(T('set.tmdb_key'), tmdbKey, T('set.tmdb_help')), tmdbClearRow,
           h('div', { class: 'inline' }, tmdbTestBtn), tmdbTestOut),
+        h('div', { class: 'panel glass', id: 'set-plugins-panel' },
+          h('h3', { text: T('plg.settings_title') }),
+          h('p', { class: 'muted', text: T('plg.settings_desc') }),
+          h('div', { class: 'inline' },
+            h('a', { class: 'btn primary', id: 'set-open-plugins', href: '#/plugins', text: T('plg.settings_cta') }),
+            h('a', { class: 'btn ghost', id: 'set-open-providers', href: '#/providers', text: T('plg.settings_legacy') }))),
         dl.el, mobileSettings(cfg)]],
-      ['data', 'set.tab.data', [discord.el, video.el, cfg.is_local ? dataPanel(st.version) : null]],
+      ['data', 'set.tab.data', [discord.el, msPanel.el, video.el, cfg.is_local ? dataPanel(st.version) : null]],
     ], queryParams.get('tab'));
     put(view,
       h('h2', { text: T('set.title') }),
@@ -291,6 +305,184 @@
         cfg.is_local ? h('button', { class: 'btn primary', type: 'button', onclick: save, text: T('set.save') }) : null,
         cfg.is_local ? h('button', { class: 'btn ghost', type: 'button', onclick: async () => { if (await save()) scan(); }, text: T('set.save_scan') }) : null,
         h('span', { class: 'muted', text: cfg.is_local ? `Aiyori Hub v${st.version}` : T('cset.local_only') })));
+  }
+
+  /** Painel opcional de sincronização bidirecional AniList (OAuth Implicit/PIN, sem client_secret). */
+  function anilistSyncPanel(publicUserInput, isLocal) {
+    const root = h('div', { class: 'panel glass anilist-sync-box', id: 'anilist-sync-panel' });
+    const body = h('div', { class: 'anilist-sync-body' });
+    const feedback = h('p', { class: 'test-result', id: 'al-feedback', 'aria-live': 'polite' });
+    const fallbackBox = h('details', { class: 'anilist-fallback' },
+      h('summary', { class: 'muted', text: T('al.public_fallback') }),
+      h('div', { class: 'field' }, h('label', { text: T('set.anilist_user') }), publicUserInput));
+    put(root, h('h3', { text: T('al.title') }), h('p', { class: 'muted', text: T('al.desc') }), body, feedback, fallbackBox);
+
+    const openAuth = (cid) => {
+      const clean = String(cid || '').trim();
+      const url = /^\d{1,12}$/.test(clean)
+        ? `https://anilist.co/api/v2/oauth/authorize?client_id=${encodeURIComponent(clean)}&response_type=token`
+        : 'https://anilist.co/settings/developer';
+      if (window.AiyoriHub && window.AiyoriHub.openExternalUrl) window.AiyoriHub.openExternalUrl(url);
+      else window.open(url, '_blank', 'noopener,noreferrer');
+    };
+
+    const setMsg = (msg, isBad = false) => {
+      feedback.className = `test-result${isBad ? ' bad' : ''}`;
+      feedback.textContent = msg || '';
+    };
+
+    const renderState = (st) => {
+      if (!isLocal) {
+        put(body, h('p', { class: 'muted', text: T('al.local_only') }));
+        return;
+      }
+      if (!st || !st.connected) {
+        const cid = h('input', { id: 'al-client-id', type: 'text', inputmode: 'numeric',
+          value: (st && st.client_id) || '', placeholder: T('al.client_id_ph') });
+        const authBtn = h('button', { class: 'btn', type: 'button', id: 'al-open-auth',
+          text: cid.value.trim() ? T('al.open_auth') : T('al.open_dev') });
+        cid.addEventListener('input', () => {
+          authBtn.textContent = /^\d{1,12}$/.test(cid.value.trim()) ? T('al.open_auth') : T('al.open_dev');
+        });
+        authBtn.addEventListener('click', () => openAuth(cid.value));
+
+        const tok = h('input', { id: 'al-token', name: 'aiyori-anilist-token', type: 'password',
+          autocomplete: 'new-password', 'data-lpignore': 'true', 'data-1p-ignore': 'true',
+          spellcheck: 'false', placeholder: T('al.token_ph') });
+        const connectBtn = h('button', { class: 'btn primary', type: 'button', id: 'al-connect', text: T('al.connect') });
+        connectBtn.addEventListener('click', async () => {
+          const val = tok.value.trim();
+          if (!val) { setMsg(T('al.token_ph'), true); return; }
+          connectBtn.disabled = true;
+          connectBtn.textContent = T('al.connecting');
+          setMsg('');
+          try {
+            const next = await api('/api/anilist/connect', { method: 'POST', body: { token: val, client_id: cid.value.trim() } });
+            tok.value = '';
+            renderState(next);
+            setMsg(T('al.connected_as', { name: (next.user && next.user.name) || '' }), false);
+          } catch (err) {
+            setMsg(err.message, true);
+          } finally {
+            connectBtn.disabled = false;
+            connectBtn.textContent = T('al.connect');
+          }
+        });
+
+        put(body,
+          h('div', { class: 'field' }, h('label', { text: T('al.client_id') }), cid),
+          h('div', { class: 'inline' }, authBtn),
+          h('div', { class: 'field' }, h('label', { text: T('al.token_label') }), tok),
+          h('div', { class: 'inline' }, connectBtn));
+        return;
+      }
+
+      const user = st.user || {};
+      const avatar = user.avatar_url
+        ? h('img', { class: 'anilist-avatar', src: user.avatar_url, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' })
+        : h('div', { class: 'anilist-avatar anilist-avatar-ph', text: (user.name || 'A').slice(0, 1).toUpperCase() });
+      const meta = h('div', { class: 'anilist-meta' },
+        h('span', { class: 'pill pill-soft', text: T('al.list_count', { n: st.list_count || 0 }) }),
+        st.pending_count > 0
+          ? h('span', { class: 'pill anilist-pending', id: 'al-pending-badge', text: T('al.pending_count', { n: st.pending_count }) })
+          : null);
+      const userRow = h('div', { class: 'anilist-user-row' },
+        avatar,
+        h('div', { class: 'anilist-user-txt' },
+          h('b', { text: T('al.connected_as', { name: user.name || '' }) }),
+          meta));
+
+      const warnBox = st.token_expired
+        ? (() => {
+          const retok = h('input', { id: 'al-retoken', type: 'password', autocomplete: 'new-password',
+            'data-lpignore': 'true', 'data-1p-ignore': 'true', spellcheck: 'false', placeholder: T('al.token_ph') });
+          const rebtn = h('button', { class: 'btn primary', type: 'button', text: T('al.connect') });
+          rebtn.addEventListener('click', async () => {
+            if (!retok.value.trim()) return;
+            rebtn.disabled = true;
+            try {
+              const next = await api('/api/anilist/connect', { method: 'POST', body: { token: retok.value.trim(), client_id: st.client_id || '' } });
+              renderState(next);
+              setMsg(T('al.connected_as', { name: (next.user && next.user.name) || '' }), false);
+            } catch (err) { setMsg(err.message, true); }
+            finally { rebtn.disabled = false; }
+          });
+          return h('div', { class: 'anilist-warn', id: 'al-expired-warn' },
+            h('p', { text: T('al.token_expired') }),
+            h('div', { class: 'inline' }, retok, rebtn));
+        })()
+        : null;
+
+      const autoCb = h('input', { id: 'al-auto-sync', type: 'checkbox' });
+      autoCb.checked = st.auto_sync !== false;
+      autoCb.addEventListener('change', async () => {
+        try {
+          const next = await api('/api/anilist/settings', { method: 'POST', body: { auto_sync: autoCb.checked } });
+          st.auto_sync = next.auto_sync;
+        } catch (err) { autoCb.checked = !autoCb.checked; setMsg(err.message, true); }
+      });
+
+      const downCb = h('input', { id: 'al-allow-downgrade', type: 'checkbox' });
+      downCb.checked = !!st.allow_downgrade;
+      downCb.addEventListener('change', async () => {
+        try {
+          const next = await api('/api/anilist/settings', { method: 'POST', body: { allow_downgrade: downCb.checked } });
+          st.allow_downgrade = next.allow_downgrade;
+        } catch (err) { downCb.checked = !downCb.checked; setMsg(err.message, true); }
+      });
+
+      const syncBtn = h('button', { class: 'btn primary', type: 'button', id: 'al-sync-now', text: T('al.sync_now') });
+      syncBtn.addEventListener('click', async () => {
+        syncBtn.disabled = true;
+        syncBtn.textContent = T('al.syncing');
+        setMsg('');
+        try {
+          const r = await api('/api/anilist/sync', { method: 'POST' });
+          renderState(r.status);
+          setMsg(r.error ? r.error : T('al.sync_done', { pulled: r.pulled || 0, flushed: r.flushed || 0 }), !!r.error);
+        } catch (err) {
+          setMsg(err.message, true);
+        } finally {
+          syncBtn.disabled = false;
+          syncBtn.textContent = T('al.sync_now');
+        }
+      });
+
+      let disArmed = 0;
+      const disBtn = h('button', { class: 'btn ghost', type: 'button', id: 'al-disconnect', text: T('al.disconnect') });
+      disBtn.addEventListener('click', async () => {
+        if (!disArmed) {
+          disBtn.textContent = T('al.disconnect_confirm');
+          disArmed = setTimeout(() => { disArmed = 0; disBtn.textContent = T('al.disconnect'); }, 6000);
+          return;
+        }
+        clearTimeout(disArmed);
+        disArmed = 0;
+        disBtn.disabled = true;
+        try {
+          const next = await api('/api/anilist/disconnect', { method: 'POST', body: { clear_cache: false } });
+          renderState(next);
+          setMsg('');
+        } catch (err) {
+          disBtn.disabled = false;
+          disBtn.textContent = T('al.disconnect');
+          setMsg(err.message, true);
+        }
+      });
+
+      put(body,
+        userRow,
+        warnBox,
+        h('label', { class: 'inline' }, autoCb, h('span', { text: T('al.auto_sync') })),
+        h('label', { class: 'inline' }, downCb, h('span', { text: T('al.allow_downgrade') })),
+        h('div', { class: 'inline' }, syncBtn, disBtn));
+    };
+
+    renderState({ connected: false, client_id: '' });
+    if (isLocal) {
+      api('/api/anilist/status').then((st) => renderState(st)).catch(() => {});
+    }
+    return root;
   }
 
   /** Motor de IA (compartilhado por Animes e Cinema): campos, estado e teste. `save` grava antes de testar. */
@@ -983,6 +1175,57 @@
     refresh();
     return { el, refresh, value: () => ({ video_encoder: encoder.value, auto_transcode_after_download: auto.checked,
       media_cache_max_gb: Math.max(0, Number(limit.value) || 0) }) };
+  }
+
+  /** Painel "Streaming / Transcodificação" (Fase 4 v3.0): FFmpeg/FFprobe, encoder, qualidade LAN e limpeza. */
+  function mediastreamSettings(cfg) {
+    const statusLine = h('p', { class: 'muted', id: 'cfg-ms-status', text: T('a.detecting') });
+    const usageLine = h('p', { class: 'muted', id: 'cfg-ms-usage' });
+    const lanQuality = h('select', { id: 'cfg-ms-lan-quality' },
+      h('option', { value: 'source', text: T('menu.vq_source') }),
+      h('option', { value: '1080p', text: '1080p' }),
+      h('option', { value: '720p', text: '720p' }),
+      h('option', { value: '480p', text: '480p' }));
+    lanQuality.value = cfg.mediastream_lan_quality || '720p';
+    const clearBtn = h('button', { class: 'btn', type: 'button', id: 'cfg-ms-cleanup', text: T('ms.clear_btn') });
+    const show = (s) => {
+      const ff = s.ffmpeg_available ? T('ms.ok') : T('ms.missing');
+      const fp = s.ffprobe_available ? T('ms.ok') : T('ms.missing');
+      statusLine.textContent = T('ms.status_line', {
+        ffmpeg: ff,
+        ffprobe: fp,
+        enc: s.encoder_active || 'CPU',
+        pref: s.encoder_preference || 'auto',
+      });
+      usageLine.textContent = T('ms.usage_line', {
+        size: s.cache_bytes ? fmtSize(s.cache_bytes) : '0 B',
+        sessions: String(s.active_sessions || 0),
+      });
+    };
+    const refresh = async () => {
+      try { show(await api('/api/mediastream/status')); }
+      catch (e) { statusLine.textContent = e.message; }
+    };
+    clearBtn.addEventListener('click', async () => {
+      clearBtn.disabled = true;
+      try {
+        const r = await api('/api/mediastream/cleanup', { method: 'POST' });
+        toast(T('ms.cleared', { size: r.freed_bytes ? fmtSize(r.freed_bytes) : '0 B' }), 'ok');
+        await refresh();
+      } catch (e) { toast(e.message, 'bad'); }
+      clearBtn.disabled = false;
+    });
+    const el = h('div', { class: 'panel glass', id: 'mediastream-panel' },
+      h('h3', { text: T('ms.title') }),
+      statusLine,
+      h('div', { class: 'field' },
+        h('label', { for: 'cfg-ms-lan-quality', text: T('ms.lan_quality') }),
+        lanQuality,
+        h('small', { text: T('ms.lan_quality_d') })),
+      usageLine,
+      cfg.is_local ? h('div', { class: 'inline' }, clearBtn) : h('small', { class: 'muted', text: T('ms.local_only') }));
+    refresh();
+    return { el, refresh, value: () => ({ mediastream_lan_quality: lanQuality.value }) };
   }
 
   // ---------- Dados e backup · espaço em disco · logs · diagnóstico · atualização (só no computador) ----------

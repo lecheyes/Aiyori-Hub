@@ -17,7 +17,8 @@
   const ACCENT_LS = 'aiyori-hub-accent';     // só a cor personalizada (#RRGGBB), lida por theme-init.js sem flash
   const THEME_META = { aiyori: ['#0E111B', 'dark'], dark: ['#0B0B0E', 'dark'], light: ['#F5F7FB', 'light'] };
   const DEFAULTS = Object.freeze({ student_mode: true, invert: true, auto_play: true, auto_next: false, prewarm_next: true,
-    skip_mode: 'button', speed: 1, visual_profile: 'original', sub_display: 'dual', audio_pref: 'original', sub_gap: 8, sub_blur_aux: false, sub_off: false, accent: 'sapphire', theme: 'aiyori' });
+    skip_mode: 'button', speed: 1, visual_profile: 'original', sub_display: 'dual', audio_pref: 'original', sub_gap: 8, sub_blur_aux: false, sub_off: false,
+    video_mode: 'auto', video_quality: 'source', accent: 'sapphire', theme: 'aiyori' });
 
   let cfg = null;
   let state = { ...DEFAULTS };

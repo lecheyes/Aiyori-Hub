@@ -48,20 +48,22 @@ def user_bin_dir() -> Path:
 
 
 def user_data_dir() -> Path:
-    """Pasta gravável de dados do usuário (AIYORI_HUB_DATA > %LocalAppData%\\AiyoriHub\\data se congelado > ./data)."""
-    env = os.environ.get("AIYORI_HUB_DATA")
+    """Pasta gravável de dados do usuário (AIYORI_HUB_DATA > pasta do SO se congelado > ./data)."""
+    env = (os.environ.get("AIYORI_HUB_DATA") or "").strip()
     if env:
         d = Path(env)
     elif is_frozen():
-        if os.environ.get("LOCALAPPDATA"):
-            base = Path(os.environ["LOCALAPPDATA"])
+        if platform_os.is_windows():
+            base = Path(os.environ.get("LOCALAPPDATA") or Path.home())
+            d = base / "AiyoriHub" / "data"
         elif platform_os.is_macos():
-            base = Path.home() / "Library" / "Application Support"
+            d = Path.home() / "Library" / "Application Support" / "AiyoriHub" / "data"
         elif platform_os.is_linux():
-            base = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+            xdg = (os.environ.get("XDG_DATA_HOME") or "").strip()
+            base = Path(xdg) if xdg else (Path.home() / ".local" / "share")
+            d = base / "aiyori-hub"
         else:
-            base = Path.home()
-        d = base / "AiyoriHub" / "data"
+            d = Path.home() / ".aiyori-hub" / "data"
     else:
         d = Path(__file__).resolve().parent.parent / "data"
     d.mkdir(parents=True, exist_ok=True)

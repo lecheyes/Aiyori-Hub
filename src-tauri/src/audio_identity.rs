@@ -3,13 +3,18 @@
 //! Renames audio sessions belonging exclusively to `Aiyori Hub.exe` and its descendant
 //! `msedgewebview2.exe` subprocesses to "Aiyori Hub" with the executable icon.
 
+#[cfg(any(target_os = "windows", test))]
 use std::collections::{HashMap, HashSet};
+#[cfg(any(target_os = "windows", test))]
 use std::path::Path;
 
+#[cfg(any(target_os = "windows", test))]
 pub const MIXER_DISPLAY_NAME: &str = "Aiyori Hub";
+#[cfg(any(target_os = "windows", test))]
 const MAX_PID_WALK_DEPTH: usize = 64;
 
 /// Formats an executable path into a Win32 icon resource path (`"<exe_path>,0"`).
+#[cfg(any(target_os = "windows", test))]
 pub fn format_icon_path(exe_path: &Path) -> String {
     let raw = exe_path.to_string_lossy();
     let trimmed = raw.trim();
@@ -22,6 +27,7 @@ pub fn format_icon_path(exe_path: &Path) -> String {
 
 /// Returns `true` when `target_pid` is `root_pid` or a descendant according to `parent_map`.
 /// Safely terminates on PID cycles or abnormally deep process trees.
+#[cfg(any(target_os = "windows", test))]
 pub fn is_descendant_pid(
     target_pid: u32,
     root_pid: u32,
@@ -55,12 +61,14 @@ pub fn is_descendant_pid(
 }
 
 /// Returns `true` when `exe_name` is `msedgewebview2.exe` or this application's own executable.
+#[cfg(any(target_os = "windows", test))]
 pub fn is_allowed_process_name(exe_name: &str, self_exe_name: &str) -> bool {
     exe_name.eq_ignore_ascii_case("msedgewebview2.exe")
         || (!self_exe_name.is_empty() && exe_name.eq_ignore_ascii_case(self_exe_name))
 }
 
 /// Determines whether an audio session owned by `session_pid` should be renamed to `Aiyori Hub`.
+#[cfg(any(target_os = "windows", test))]
 pub fn should_rename_session(
     session_pid: u32,
     root_pid: u32,
@@ -86,7 +94,7 @@ pub fn should_rename_session(
     is_descendant_pid(session_pid, root_pid, &parent_map)
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "windows")]
 mod imp {
     use std::collections::HashMap;
     use std::mem::size_of;
@@ -453,7 +461,7 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(target_os = "windows"))]
 mod imp {
     pub struct AudioIdentityGuard;
 

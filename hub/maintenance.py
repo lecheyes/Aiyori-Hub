@@ -48,6 +48,9 @@ def strip_secrets(cfg: dict) -> dict:
             out["subtitles"].pop(k)
     if isinstance(out.get("tmdb"), dict):
         out["tmdb"].pop("api_key", None)
+    if isinstance(out.get("anilist"), dict):
+        out["anilist"].pop("token", None)
+        out["anilist"].pop("client_id", None)
     if isinstance(out.get("discord_rpc"), dict):
         out["discord_rpc"].pop("client_id", None)
     return out
@@ -79,6 +82,8 @@ def _collect_providers(providers_dir: Path | None, include_keys: bool) -> list[t
 
 def _redact_addons(snap: Path) -> None:
     """URL de addon configurado carrega o token no caminho: fica fora do backup sem segredos."""
+    from .plugins import is_tokenized_url, strip_manifest_secrets
+
     con = sqlite3.connect(str(snap))
     try:
         for aid, url in con.execute("SELECT id, url FROM stremio_addons").fetchall():
@@ -86,6 +91,28 @@ def _redact_addons(snap: Path) -> None:
             if parts.path != "/manifest.json" or parts.query:
                 con.execute("DELETE FROM stremio_addons WHERE id=?", (aid,))
         con.execute("DELETE FROM stremio_cache WHERE key!='seeded'")
+        try:
+            con.execute("DELETE FROM app_settings WHERE key IN ('anilist_token', 'anilist_client_id')")
+        except sqlite3.OperationalError:
+            pass
+        try:
+            rows = con.execute("SELECT id, manifest_url, manifest_json FROM installed_plugins").fetchall()
+            for pid, murl, mjson in rows:
+                try:
+                    mdata = json.loads(mjson or "{}")
+                    if not isinstance(mdata, dict):
+                        mdata = {}
+                except ValueError:
+                    mdata = {}
+                adapter = str(mdata.get("adapter") or "")
+                clean_m = strip_manifest_secrets(mdata)
+                clean_url = "" if is_tokenized_url(murl or "", adapter) else (murl or "")
+                con.execute(
+                    "UPDATE installed_plugins SET manifest_url=?, manifest_json=? WHERE id=?",
+                    (clean_url, json.dumps(clean_m, ensure_ascii=False), pid),
+                )
+        except sqlite3.OperationalError:
+            pass
         con.commit()
         con.execute("VACUUM")
     finally:
@@ -444,6 +471,21 @@ def build_diagnostics_zip(
     data_dir = Path(data_dir)
     cache_dir = Path(cache_dir)
     extra_secrets: list[str] = _collect_secret_values(cfg)
+    try:
+        for skey in ("anilist_token", "anilist_client_id"):
+            sval = str(db.setting_get(skey) or "").strip()
+            if len(sval) >= 4:
+                extra_secrets.append(sval)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from .plugins import extract_manifest_secrets
+
+        for p in db.plugins_list():
+            m = p.get("manifest") if isinstance(p.get("manifest"), dict) else {}
+            extra_secrets.extend(extract_manifest_secrets(m))
+    except Exception:  # noqa: BLE001
+        pass
 
     pairing_path = data_dir / "lan_pairing.json"
     if pairing_path.is_file() and not pairing_path.is_symlink():

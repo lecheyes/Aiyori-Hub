@@ -159,12 +159,28 @@
       }
     }
 
+    function applyCueStyle(box, origEl, cue) {
+      const style = cue && cue.style && typeof cue.style === 'object' ? cue.style : null;
+      const isTop = Boolean((cue && cue.top) || (style && style.align === 'top'));
+      box.classList.toggle('sub-top', isTop);
+      for (const el of [$('pl-support'), $('pl-study')]) {
+        el.classList.remove('sub-italic', 'sub-bold');
+        el.style.color = '';
+      }
+      if (!origEl || !style) return;
+      if (style.italic) origEl.classList.add('sub-italic');
+      if (style.bold) origEl.classList.add('sub-bold');
+      if (typeof style.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(style.color)) {
+        origEl.style.color = style.color;
+      }
+    }
+
     function renderCue() {
       const box = $('pl-subs');
       const sup = $('pl-support'); const st = $('pl-study');
       if (S.subOff) {
         box.hidden = true;
-        sup.textContent = ''; st.textContent = ''; markAux(null);
+        sup.textContent = ''; st.textContent = ''; markAux(null); applyCueStyle(box, null, null);
         return;
       }
       const c = S.cur >= 0 ? S.cues[S.cur] : null;
@@ -172,11 +188,12 @@
       const dual = S.display === 'dual';
       box.hidden = !c && !tr;
       box.classList.toggle('plain', !S.student && !dual);
-      if (!c && !tr) { sup.textContent = ''; st.textContent = ''; markAux(null); return; }
+      if (!c && !tr) { sup.textContent = ''; st.textContent = ''; markAux(null); applyCueStyle(box, null, null); return; }
       if (!S.student) {
         sup.textContent = dual && tr && c ? c.text : '';
         st.replaceChildren(tr || c.text);
         markAux(tr ? st : null);
+        applyCueStyle(box, dual && tr && c ? sup : (tr ? null : st), c);
         return;
       }
       if (S.invert || !dual) {                 // linha única no Modo Estudante é sempre a original clicável
@@ -184,10 +201,12 @@
         if (c) st.replaceChildren(studyLine(c.text), sparkle());
         else st.textContent = '';
         markAux(dual && tr ? sup : null);
+        applyCueStyle(box, c ? st : null, c);
       } else {
         if (c) sup.replaceChildren(studyLine(c.text)); else sup.textContent = '';
         st.textContent = tr || (c ? c.text : '');
         markAux(tr ? st : null);
+        applyCueStyle(box, c ? sup : null, c);
       }
       look.layout();
     }

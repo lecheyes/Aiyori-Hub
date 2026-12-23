@@ -75,6 +75,72 @@ CREATE TABLE IF NOT EXISTS stremio_cache (
 CREATE TABLE IF NOT EXISTS cinema_progress (
     vid TEXT PRIMARY KEY, base_id TEXT NOT NULL, file_id TEXT, data TEXT NOT NULL,
     position REAL, duration REAL, updated_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS episode_skip_cache (
+    cache_key TEXT PRIMARY KEY,
+    file_id TEXT,
+    mal_id INTEGER,
+    episode INTEGER,
+    file_mtime REAL,
+    source TEXT NOT NULL,
+    data TEXT NOT NULL,
+    updated_at REAL NOT NULL,
+    expires_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS anime_filler_cache (
+    anilist_id INTEGER PRIMARY KEY,
+    mal_id INTEGER,
+    status TEXT,
+    data TEXT NOT NULL,
+    updated_at REAL NOT NULL,
+    expires_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS anilist_user_list (
+    anilist_id INTEGER PRIMARY KEY,
+    status TEXT NOT NULL,
+    progress INTEGER NOT NULL DEFAULT 0,
+    score REAL DEFAULT 0,
+    total_episodes INTEGER,
+    title TEXT DEFAULT '',
+    cover TEXT DEFAULT '',
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS anilist_sync_queue (
+    anilist_id INTEGER PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_retry_at REAL NOT NULL DEFAULT 0,
+    last_error TEXT DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS installed_plugins (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL DEFAULT '1.0.0',
+    kind TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    manifest_url TEXT NOT NULL DEFAULT '',
+    registry_url TEXT NOT NULL DEFAULT '',
+    manifest_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    health_status TEXT NOT NULL DEFAULT 'unknown',
+    health_checked_at REAL,
+    installed_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS installed_plugins_scope ON installed_plugins(scope, enabled);
+CREATE TABLE IF NOT EXISTS plugin_registries (
+    url TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_fetched_at REAL,
+    cached_catalog_json TEXT NOT NULL DEFAULT '[]'
+);
 """
 
 # colunas de revisão espaçada (SRS) acrescentadas ao Caderno em bancos antigos
@@ -235,6 +301,8 @@ class Database:
     _DIAG_TABLES = (
         "media", "files", "progress", "cues", "vocab", "downloads",
         "glossary", "sub_store", "favorites", "tmdb_media", "stremio_addons",
+        "anilist_user_list", "anilist_sync_queue",
+        "installed_plugins", "plugin_registries",
     )
 
     def table_counts(self, tables: tuple[str, ...] | None = None) -> dict[str, int]:
@@ -1104,3 +1172,432 @@ class Database:
             except ValueError:
                 continue
         return out
+
+    # ---- cache de skip OP/ED/recap e flags de filler/recap -------------
+    def skip_cache_get(self, cache_key: str) -> dict | None:
+        rows = self._exec("SELECT * FROM episode_skip_cache WHERE cache_key=?", (cache_key,))
+        if not rows:
+            return None
+        r = dict(rows[0])
+        try:
+            data = json.loads(r["data"])
+            if not isinstance(data, list):
+                return None
+        except (ValueError, TypeError):
+            return None
+        r["data"] = data
+        return r
+
+    def skip_cache_set(
+        self,
+        cache_key: str,
+        *,
+        data: list[dict],
+        source: str,
+        expires_at: float,
+        file_id: str | None = None,
+        mal_id: int | None = None,
+        episode: int | None = None,
+        file_mtime: float | None = None,
+    ) -> None:
+        self._exec(
+            "INSERT OR REPLACE INTO episode_skip_cache "
+            "(cache_key, file_id, mal_id, episode, file_mtime, source, data, updated_at, expires_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (
+                cache_key,
+                file_id,
+                int(mal_id) if mal_id is not None else None,
+                int(episode) if episode is not None else None,
+                float(file_mtime) if file_mtime is not None else None,
+                str(source),
+                json.dumps(data, ensure_ascii=False),
+                time.time(),
+                float(expires_at),
+            ),
+        )
+
+    def filler_cache_get(self, anilist_id: int) -> dict | None:
+        rows = self._exec("SELECT * FROM anime_filler_cache WHERE anilist_id=?", (int(anilist_id),))
+        if not rows:
+            return None
+        r = dict(rows[0])
+        try:
+            flags = json.loads(r["data"])
+            if not isinstance(flags, dict):
+                return None
+        except (ValueError, TypeError):
+            return None
+        return {
+            "anilist_id": int(r["anilist_id"]),
+            "mal_id": r["mal_id"],
+            "status": r["status"] or "",
+            "flags": flags,
+            "updated_at": float(r["updated_at"]),
+            "expires_at": float(r["expires_at"]),
+        }
+
+    def filler_cache_set(
+        self,
+        anilist_id: int,
+        mal_id: int | None,
+        status: str,
+        flags: dict[str, dict],
+        expires_at: float,
+    ) -> None:
+        self._exec(
+            "INSERT OR REPLACE INTO anime_filler_cache "
+            "(anilist_id, mal_id, status, data, updated_at, expires_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (
+                int(anilist_id),
+                int(mal_id) if mal_id is not None else None,
+                str(status or ""),
+                json.dumps(flags, ensure_ascii=False),
+                time.time(),
+                float(expires_at),
+            ),
+        )
+
+    # ---- configurações genéricas persistidas (segredos ficam fora de _DIAG_TABLES) ----
+    def setting_get(self, key: str, default=None):
+        rows = self._exec("SELECT value FROM app_settings WHERE key=?", (str(key),))
+        if not rows:
+            return default
+        raw = rows[0]["value"]
+        try:
+            return json.loads(raw)
+        except (ValueError, TypeError):
+            return raw
+
+    def setting_set(self, key: str, value) -> None:
+        self._exec(
+            "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)",
+            (str(key), json.dumps(value, ensure_ascii=False), time.time()),
+        )
+
+    def setting_delete(self, key: str) -> None:
+        self._exec("DELETE FROM app_settings WHERE key=?", (str(key),))
+
+    # ---- cache da lista autenticada do AniList e fila persistente offline ----
+    @staticmethod
+    def _row_anilist_entry(r: sqlite3.Row) -> dict:
+        return {
+            "anilist_id": int(r["anilist_id"]),
+            "status": str(r["status"]),
+            "progress": int(r["progress"] or 0),
+            "score": float(r["score"] or 0),
+            "total_episodes": int(r["total_episodes"]) if r["total_episodes"] is not None else None,
+            "title": str(r["title"] or ""),
+            "cover": str(r["cover"] or ""),
+            "updated_at": float(r["updated_at"] or 0),
+        }
+
+    def anilist_list_get(self, anilist_id: int) -> dict | None:
+        rows = self._exec("SELECT * FROM anilist_user_list WHERE anilist_id=?", (int(anilist_id),))
+        return self._row_anilist_entry(rows[0]) if rows else None
+
+    def anilist_list_all(self) -> list[dict]:
+        rows = self._exec("SELECT * FROM anilist_user_list ORDER BY updated_at DESC, anilist_id ASC")
+        return [self._row_anilist_entry(r) for r in rows]
+
+    def anilist_list_upsert(
+        self,
+        anilist_id: int,
+        status: str,
+        progress: int,
+        score: float = 0,
+        total_episodes: int | None = None,
+        title: str = "",
+        cover: str = "",
+        updated_at: float | None = None,
+    ) -> dict:
+        ts = float(updated_at) if updated_at is not None else time.time()
+        aid = int(anilist_id)
+        tot = int(total_episodes) if total_episodes is not None else None
+        self._exec(
+            "INSERT OR REPLACE INTO anilist_user_list "
+            "(anilist_id, status, progress, score, total_episodes, title, cover, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (aid, str(status), max(0, int(progress or 0)), float(score or 0), tot,
+             str(title or ""), str(cover or ""), ts),
+        )
+        return {
+            "anilist_id": aid,
+            "status": str(status),
+            "progress": max(0, int(progress or 0)),
+            "score": float(score or 0),
+            "total_episodes": tot,
+            "title": str(title or ""),
+            "cover": str(cover or ""),
+            "updated_at": ts,
+        }
+
+    def anilist_list_replace_preserving_pending(self, entries: list[dict]) -> int:
+        now = time.time()
+        with self._lock:
+            pending_ids = {int(r[0]) for r in self._conn.execute("SELECT anilist_id FROM anilist_sync_queue").fetchall()}
+            remote_ids: set[int] = set()
+            for e in entries:
+                aid = int(e["anilist_id"])
+                remote_ids.add(aid)
+                if aid in pending_ids:
+                    continue
+                tot = int(e["total_episodes"]) if e.get("total_episodes") is not None else None
+                ts = float(e.get("updated_at") or now)
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO anilist_user_list "
+                    "(anilist_id, status, progress, score, total_episodes, title, cover, updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    (aid, str(e.get("status") or "CURRENT"), max(0, int(e.get("progress") or 0)),
+                     float(e.get("score") or 0), tot, str(e.get("title") or ""), str(e.get("cover") or ""), ts),
+                )
+            keep_ids = remote_ids | pending_ids
+            if keep_ids:
+                existing = [int(r[0]) for r in self._conn.execute("SELECT anilist_id FROM anilist_user_list").fetchall()]
+                to_drop = [x for x in existing if x not in keep_ids]
+                if to_drop:
+                    self._conn.executemany("DELETE FROM anilist_user_list WHERE anilist_id=?", [(x,) for x in to_drop])
+            else:
+                self._conn.execute("DELETE FROM anilist_user_list")
+            self._conn.commit()
+            row = self._conn.execute("SELECT COUNT(*) FROM anilist_user_list").fetchone()
+            return int(row[0]) if row else 0
+
+    def anilist_list_clear(self) -> None:
+        self._exec("DELETE FROM anilist_user_list")
+
+    @staticmethod
+    def _row_anilist_queue(r: sqlite3.Row) -> dict:
+        try:
+            payload = json.loads(r["payload_json"])
+            if not isinstance(payload, dict):
+                payload = {}
+        except (ValueError, TypeError):
+            payload = {}
+        return {
+            "anilist_id": int(r["anilist_id"]),
+            "payload": payload,
+            "attempts": int(r["attempts"] or 0),
+            "next_retry_at": float(r["next_retry_at"] or 0),
+            "last_error": str(r["last_error"] or ""),
+            "created_at": float(r["created_at"] or 0),
+            "updated_at": float(r["updated_at"] or 0),
+        }
+
+    def anilist_queue_get(self, anilist_id: int) -> dict | None:
+        rows = self._exec("SELECT * FROM anilist_sync_queue WHERE anilist_id=?", (int(anilist_id),))
+        return self._row_anilist_queue(rows[0]) if rows else None
+
+    def anilist_queue_all(self) -> list[dict]:
+        rows = self._exec("SELECT * FROM anilist_sync_queue ORDER BY updated_at ASC, anilist_id ASC")
+        return [self._row_anilist_queue(r) for r in rows]
+
+    def anilist_queue_due(self, now: float | None = None) -> list[dict]:
+        ts = float(now) if now is not None else time.time()
+        rows = self._exec(
+            "SELECT * FROM anilist_sync_queue WHERE next_retry_at <= ? ORDER BY updated_at ASC, anilist_id ASC",
+            (ts,),
+        )
+        return [self._row_anilist_queue(r) for r in rows]
+
+    def anilist_queue_count(self) -> int:
+        rows = self._exec("SELECT COUNT(*) FROM anilist_sync_queue")
+        return int(rows[0][0]) if rows else 0
+
+    def anilist_queue_enqueue(self, anilist_id: int, payload: dict, *, allow_downgrade: bool = False) -> dict:
+        aid = int(anilist_id)
+        now = time.time()
+        incoming = {k: v for k, v in dict(payload).items() if v is not None}
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT payload_json, attempts, created_at FROM anilist_sync_queue WHERE anilist_id=?", (aid,)
+            ).fetchone()
+            if row:
+                try:
+                    merged = json.loads(row["payload_json"])
+                    if not isinstance(merged, dict):
+                        merged = {}
+                except (ValueError, TypeError):
+                    merged = {}
+                created_at = float(row["created_at"] or now)
+                attempts = int(row["attempts"] or 0)
+                if "progress" in incoming:
+                    new_prog = max(0, int(incoming["progress"]))
+                    if not allow_downgrade and isinstance(merged.get("progress"), (int, float)):
+                        merged["progress"] = max(int(merged["progress"]), new_prog)
+                    else:
+                        merged["progress"] = new_prog
+                if "status" in incoming:
+                    merged["status"] = str(incoming["status"])
+                if "score" in incoming:
+                    merged["score"] = int(incoming["score"])
+            else:
+                merged = {}
+                if "progress" in incoming:
+                    merged["progress"] = max(0, int(incoming["progress"]))
+                if "status" in incoming:
+                    merged["status"] = str(incoming["status"])
+                if "score" in incoming:
+                    merged["score"] = int(incoming["score"])
+                created_at = now
+                attempts = 0
+            self._conn.execute(
+                "INSERT OR REPLACE INTO anilist_sync_queue "
+                "(anilist_id, payload_json, attempts, next_retry_at, last_error, created_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (aid, json.dumps(merged, ensure_ascii=False), attempts, 0.0, "", created_at, now),
+            )
+            self._conn.commit()
+            return {
+                "anilist_id": aid,
+                "payload": merged,
+                "attempts": attempts,
+                "next_retry_at": 0.0,
+                "last_error": "",
+                "created_at": created_at,
+                "updated_at": now,
+            }
+
+    def anilist_queue_mark_retry(self, anilist_id: int, attempts: int, next_retry_at: float, last_error: str) -> None:
+        self._exec(
+            "UPDATE anilist_sync_queue SET attempts=?, next_retry_at=?, last_error=?, updated_at=? WHERE anilist_id=?",
+            (int(attempts), float(next_retry_at), str(last_error or "")[:240], time.time(), int(anilist_id)),
+        )
+
+    def anilist_queue_remove(self, anilist_id: int) -> None:
+        self._exec("DELETE FROM anilist_sync_queue WHERE anilist_id=?", (int(anilist_id),))
+
+    def anilist_queue_clear(self) -> None:
+        self._exec("DELETE FROM anilist_sync_queue")
+
+    # ---- plugins declarativos e registros externos --------------------------
+    @staticmethod
+    def _plugin_row(r: sqlite3.Row) -> dict:
+        row = dict(r)
+        try:
+            manifest = json.loads(row.get("manifest_json") or "{}")
+            if not isinstance(manifest, dict):
+                manifest = {}
+        except ValueError:
+            manifest = {}
+        row["manifest"] = manifest
+        row["enabled"] = bool(row.get("enabled"))
+        return row
+
+    def plugins_list(self, scope: str | None = None, enabled_only: bool = False) -> list[dict]:
+        clauses: list[str] = []
+        args: list = []
+        sc = (scope or "all").strip().lower()
+        if sc == "anime":
+            clauses.append("scope IN ('anime', 'both')")
+        elif sc == "cinema":
+            clauses.append("scope IN ('cinema', 'both')")
+        if enabled_only:
+            clauses.append("enabled=1")
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self._exec(
+            f"SELECT * FROM installed_plugins{where} ORDER BY installed_at ASC, id ASC",
+            tuple(args),
+        )
+        return [self._plugin_row(r) for r in rows]
+
+    def plugin_get(self, plugin_id: str) -> dict | None:
+        rows = self._exec("SELECT * FROM installed_plugins WHERE id=?", (str(plugin_id),))
+        return self._plugin_row(rows[0]) if rows else None
+
+    def plugin_upsert(self, rec: dict) -> dict:
+        now = time.time()
+        pid = str(rec["id"])
+        manifest = rec.get("manifest") if isinstance(rec.get("manifest"), dict) else {}
+        manifest_json = rec.get("manifest_json")
+        if not isinstance(manifest_json, str):
+            manifest_json = json.dumps(manifest, ensure_ascii=False)
+        installed_at = float(rec.get("installed_at") or now)
+        updated_at = float(rec.get("updated_at") or now)
+        self._exec(
+            "INSERT INTO installed_plugins "
+            "(id, name, version, kind, scope, manifest_url, registry_url, manifest_json, "
+            "enabled, health_status, health_checked_at, installed_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(id) DO UPDATE SET "
+            "name=excluded.name, version=excluded.version, kind=excluded.kind, scope=excluded.scope, "
+            "manifest_url=excluded.manifest_url, registry_url=excluded.registry_url, "
+            "manifest_json=excluded.manifest_json, enabled=excluded.enabled, updated_at=excluded.updated_at",
+            (
+                pid,
+                str(rec.get("name") or pid)[:80],
+                str(rec.get("version") or "1.0.0")[:32],
+                str(rec["kind"]),
+                str(rec["scope"]),
+                str(rec.get("manifest_url") or ""),
+                str(rec.get("registry_url") or ""),
+                manifest_json,
+                int(bool(rec.get("enabled", True))),
+                str(rec.get("health_status") or "unknown")[:20],
+                rec.get("health_checked_at"),
+                installed_at,
+                updated_at,
+            ),
+        )
+        return self.plugin_get(pid) or {**rec, "manifest": manifest, "manifest_json": manifest_json}
+
+    def plugin_set_enabled(self, plugin_id: str, enabled: bool) -> bool:
+        return bool(self._exec(
+            "UPDATE installed_plugins SET enabled=?, updated_at=? WHERE id=? RETURNING id",
+            (int(bool(enabled)), time.time(), str(plugin_id)),
+        ))
+
+    def plugin_set_health(self, plugin_id: str, status: str, checked_at: float | None = None) -> bool:
+        ts = time.time() if checked_at is None else float(checked_at)
+        return bool(self._exec(
+            "UPDATE installed_plugins SET health_status=?, health_checked_at=? WHERE id=? RETURNING id",
+            (str(status)[:20], ts, str(plugin_id)),
+        ))
+
+    def plugin_delete(self, plugin_id: str) -> bool:
+        return bool(self._exec("DELETE FROM installed_plugins WHERE id=? RETURNING id", (str(plugin_id),)))
+
+    @staticmethod
+    def _registry_row(r: sqlite3.Row) -> dict:
+        row = dict(r)
+        try:
+            cached = json.loads(row.get("cached_catalog_json") or "[]")
+            if not isinstance(cached, list):
+                cached = []
+        except ValueError:
+            cached = []
+        row["cached_catalog"] = cached
+        row["enabled"] = bool(row.get("enabled"))
+        return row
+
+    def registries_list(self, enabled_only: bool = False) -> list[dict]:
+        where = " WHERE enabled=1" if enabled_only else ""
+        rows = self._exec(f"SELECT * FROM plugin_registries{where} ORDER BY url ASC")
+        return [self._registry_row(r) for r in rows]
+
+    def registry_get(self, url: str) -> dict | None:
+        rows = self._exec("SELECT * FROM plugin_registries WHERE url=?", (str(url),))
+        return self._registry_row(rows[0]) if rows else None
+
+    def registry_upsert(self, url: str, name: str = "", enabled: bool = True,
+                        last_fetched_at: float | None = None,
+                        cached_catalog: list | None = None) -> dict:
+        u = str(url).strip()
+        cached_json = json.dumps(cached_catalog if isinstance(cached_catalog, list) else [], ensure_ascii=False)
+        self._exec(
+            "INSERT INTO plugin_registries (url, name, enabled, last_fetched_at, cached_catalog_json) "
+            "VALUES (?,?,?,?,?) "
+            "ON CONFLICT(url) DO UPDATE SET "
+            "name=excluded.name, enabled=excluded.enabled, "
+            "last_fetched_at=excluded.last_fetched_at, cached_catalog_json=excluded.cached_catalog_json",
+            (u, str(name or "")[:120], int(bool(enabled)), last_fetched_at, cached_json),
+        )
+        return self.registry_get(u) or {
+            "url": u, "name": str(name or "")[:120], "enabled": bool(enabled),
+            "last_fetched_at": last_fetched_at, "cached_catalog_json": cached_json,
+            "cached_catalog": cached_catalog if isinstance(cached_catalog, list) else [],
+        }
+
+    def registry_delete(self, url: str) -> bool:
+        return bool(self._exec("DELETE FROM plugin_registries WHERE url=? RETURNING url", (str(url).strip(),)))

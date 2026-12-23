@@ -7,7 +7,7 @@
   const ACTIONS = [
     'play', 'play_alt', 'seek_back', 'seek_fwd', 'vol_up', 'vol_down', 'speed_down', 'speed_up',
     'sub_toggle', 'cc', 'student', 'shadowing', 'repeat', 'prev_cue', 'next_cue',
-    'save_phrase', 'invert', 'next_unwatched', 'next_ep', 'prev_ep',
+    'save_phrase', 'invert', 'skip_segment', 'next_unwatched', 'next_ep', 'prev_ep',
     'mute', 'fullscreen', 'help',
   ];
   const DEFAULTS = Object.freeze({
@@ -28,6 +28,7 @@
     next_cue: 'Alt+ArrowRight',
     save_phrase: 'Alt+S',
     invert: 'Alt+I',
+    skip_segment: 'Shift+S',
     next_unwatched: 'Shift+N',
     next_ep: 'N',
     prev_ep: 'B',

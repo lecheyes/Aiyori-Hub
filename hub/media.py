@@ -36,9 +36,9 @@ _ED = re.compile(r"\b(ed\d*|ending|encerramento|(end )?credits)\b", re.I)
 
 def ffmpeg_exe() -> str:
     from . import paths
-    bundled = paths.bin_dir() / ("ffmpeg.exe" if platform_os.is_windows() else "ffmpeg")
-    if bundled.is_file():
-        return str(bundled)
+    found = platform_os.find_binary("ffmpeg", extra_dirs=(paths.bin_dir(), paths.user_bin_dir()))
+    if found:
+        return found
     import imageio_ffmpeg
     return imageio_ffmpeg.get_ffmpeg_exe()
 
@@ -215,6 +215,8 @@ def cues_from_text(text: str) -> list[dict]:
 
 
 def cues_from_subs(subs: pysubs2.SSAFile) -> list[dict]:
+    from . import mediastream as _ms
+
     cues: list[dict] = []
     for ev in sorted(subs.events, key=lambda e: e.start):
         if ev.is_comment:
@@ -228,11 +230,25 @@ def cues_from_subs(subs: pysubs2.SSAFile) -> list[dict]:
         if not text:
             continue
         top = bool(re.search(r"\\an[789]", raw))
+        st_obj = subs.styles.get(ev.style) if ev.style else None
+        italic = bool(getattr(st_obj, "italic", False)) if st_obj else False
+        if _ms._ITALIC_OFF_RE.search(raw):
+            italic = False
+        elif _ms._ITALIC_ON_RE.search(raw):
+            italic = True
+        bold = bool(getattr(st_obj, "bold", False)) if st_obj else False
+        if _ms._BOLD_OFF_RE.search(raw):
+            bold = False
+        elif _ms._BOLD_ON_RE.search(raw):
+            bold = True
+        color_match = _ms._ASS_COLOR_RE.search(raw)
+        color = _ms._ass_bgr_to_hex(color_match.group(1)) if color_match else (_ms._style_color_hex(st_obj) if st_obj else None)
+        style_meta = {"italic": italic, "bold": bold, "color": color, "align": "top" if top else "bottom"}
         if cues and cues[-1]["text"] == text and abs(cues[-1]["end"] * 1000 - ev.start) < 50:
             cues[-1]["end"] = ev.end / 1000
             continue
         cues.append({"id": len(cues) + 1, "start": ev.start / 1000, "end": ev.end / 1000,
-                     "text": text, "top": top})
+                     "text": text, "top": top, "style": style_meta})
     return cues
 
 
@@ -308,13 +324,21 @@ def play_mode(path: Path, pr: Probe, audio_index: int | None = None, caps: froze
 
 # ---- encoder H.264 (GPU com fallback para CPU) ---------------------------------
 CPU_ENCODER = "libx264"
-HW_ENCODERS = ("h264_nvenc", "h264_qsv", "h264_amf")          # ordem de preferência
-ENCODER_LABELS = {"h264_nvenc": "NVENC", "h264_qsv": "QSV", "h264_amf": "AMF", CPU_ENCODER: "CPU", "copy": "COPY"}
+HW_ENCODERS = (("h264_videotoolbox",) if sys.platform == "darwin" else ()) + ("h264_nvenc", "h264_qsv", "h264_amf")
+ENCODER_LABELS = {
+    "h264_nvenc": "NVENC",
+    "h264_qsv": "QSV",
+    "h264_amf": "AMF",
+    "h264_videotoolbox": "VideoToolbox",
+    CPU_ENCODER: "CPU",
+    "copy": "COPY",
+}
 VIDEO_ARGS = {
     # p2 + ll: velocidade de streaming (múltiplos do tempo real) com qualidade ainda boa em CQ 24
     "h264_nvenc": ["-c:v", "h264_nvenc", "-preset", "p2", "-tune", "ll", "-rc", "vbr", "-cq", "24", "-b:v", "0"],
     "h264_qsv": ["-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "23"],
     "h264_amf": ["-c:v", "h264_amf", "-quality", "speed", "-rc", "cqp", "-qp_i", "23", "-qp_p", "23"],
+    "h264_videotoolbox": ["-c:v", "h264_videotoolbox", "-q:v", "65"],
     CPU_ENCODER: ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22"],
 }
 HWACCEL = {"h264_nvenc": "cuda", "h264_qsv": "d3d11va", "h264_amf": "d3d11va"}   # decode por GPU (opcional)

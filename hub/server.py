@@ -36,22 +36,27 @@ from . import cinema_settings
 from . import maintenance_routes
 from . import offline_routes
 from . import player_routes
+from . import plugin_routes
 from . import remote_routes
 from . import study_routes
 from . import stream_tags
 from .cinema_stream import CinemaStreams, UrlSrc
+from .plugins import PluginManager
 from .stremio import StremioClient, magnet_for
 from . import config as cfgmod
 from . import discord_rpc as discordmod
 from . import external_player as extmod
+from . import fillers as fillermod
 from . import hls as hlsmod
 from . import offline as offmod
 from . import maintenance
 from . import media as mediamod
+from . import mediastream as mediastream_mod
 from . import network as netmod
 from . import paths as pathmod
 from . import platform_os
 from . import scanner
+from . import skip_times as skipmod
 from . import subtitles as submod
 from . import tts as ttsmod
 from .tts_voices import list_catalog as tts_catalog
@@ -64,6 +69,7 @@ from .anilist import (
     AniList,
     AniListError,
 )
+from .anilist_sync import AniListAuthError, AniListSyncError, AniListSyncService
 from .anizip import AniZip
 from .db import Database, file_id
 from .imghosts import csp_img_src, safe_img
@@ -180,7 +186,13 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                update_transport: httpx.AsyncBaseTransport | None = None,
                stremio_transport: httpx.AsyncBaseTransport | None = None, anime_ids_transport: httpx.AsyncBaseTransport | None = None,
                discord_transport=None,
-               aria2_installer: Aria2Installer | None = None) -> FastAPI:
+               aria2_installer: Aria2Installer | None = None,
+               aniskip_transport: httpx.AsyncBaseTransport | None = None,
+               jikan_transport: httpx.AsyncBaseTransport | None = None,
+               anilist_sync_transport: httpx.AsyncBaseTransport | None = None,
+               ffprobe_resolver=None,
+               ffmpeg_resolver=None,
+               plugin_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     db = Database(cfgmod.data_dir() / "hub.db")
     update_cache: dict = {}
     cfgmod.ensure_default_library()      # pega-e-usa: data/downloads vira a pasta padrão na 1ª execução
@@ -215,8 +227,11 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         manager.ensure_loop()
         await run_in_threadpool(jobs.enforce_limit)
         await run_in_threadpool(hls.wipe)
+        await run_in_threadpool(mediastream.wipe_orphans)
+        mediastream.start_reaper()
         await run_in_threadpool(httpclient.warm)   # SSLContext único, criado fora do event loop
         warmup_task: asyncio.Task | None = None
+        sync_flush_task: asyncio.Task | None = None
         if anilist_transport is None:
             async def _warmup():
                 try:
@@ -226,13 +241,21 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                 except (asyncio.CancelledError, AniListError, Exception):  # noqa: BLE001
                     pass
             warmup_task = asyncio.create_task(_warmup())
+        if anilist_sync.status()["connected"] and db.anilist_queue_count() > 0:
+            async def _flush_startup():
+                try:
+                    await anilist_sync.flush_queue()
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                    pass
+            sync_flush_task = asyncio.create_task(_flush_startup())
         yield
-        if warmup_task and not warmup_task.done():
-            warmup_task.cancel()
-            try:
-                await warmup_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
+        for bg_task in (warmup_task, sync_flush_task):
+            if bg_task and not bg_task.done():
+                bg_task.cancel()
+                try:
+                    await bg_task
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                    pass
         await streams.close()
         await anime_ids.close()          # antes do aria2: remove os torrents de streaming
         await anilist.close()
@@ -244,6 +267,7 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         await offline.close()
         jobs.close()
         hls.close()
+        mediastream.close()
         tts.close()
         aria2_inst.close()
         ext_player.close()
@@ -255,6 +279,8 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
 
     app = FastAPI(title="Aiyori Hub", version=__version__, docs_url=None, redoc_url=None, lifespan=lifespan)
     anilist = AniList(db, transport=anilist_transport)
+    anilist_sync = AniListSyncService(db, transport=anilist_sync_transport or anilist_transport)
+    app.state.anilist_sync = anilist_sync
     anizip = AniZip(transport=anizip_transport)
     tmdb = TMDBClient(db, lambda: (cfgmod.load_config().get("tmdb") or {}).get("api_key") or "",
                       transport=tmdb_transport)
@@ -268,6 +294,13 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                                 preference=lambda: cfgmod.load_config()["video_encoder"], limit_bytes=cache_limit)
     offline = offmod.OfflineJobs(cfgmod.cache_dir() / "offline", limit_bytes=cache_limit)
     hls = hlsmod.HlsSessions(cfgmod.cache_dir() / "hls", preference=lambda: cfgmod.load_config()["video_encoder"])
+    mediastream = mediastream_mod.MediastreamManager(
+        cfgmod.cache_dir() / "mediastream",
+        encoder_preference=lambda: cfgmod.load_config()["video_encoder"],
+        ffmpeg_resolver=ffmpeg_resolver,
+        ffprobe_resolver=ffprobe_resolver,
+    )
+    app.state.mediastream = mediastream
     tts = tts_service or ttsmod.TTSService(cfgmod.cache_dir() / "tts", cfgmod.data_dir() / "models" / "kokoro",
                                            cfgmod.load_config)
     discord_rpc = discordmod.DiscordRPCManager(cfgmod.load_config, transport_factory=discord_transport)
@@ -279,7 +312,21 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
             jobs._cancel_key(key)
 
     stremio = StremioClient(db, transport=stremio_transport)
+    plugin_manager = PluginManager(
+        db=db,
+        provider_registry=registry,
+        stremio=stremio,
+        transport=plugin_transport or provider_transport,
+    )
+    app.state.plugins = plugin_manager
     anime_ids = idsmod.AnimeIds(db, transport=anime_ids_transport)
+    skip_service = skipmod.SkipTimesService(db, transport=aniskip_transport, ffprobe_resolver=ffprobe_resolver)
+    filler_service = fillermod.FillerService(
+        db,
+        transport=jikan_transport,
+        page_delay=0.0 if jikan_transport is not None else fillermod.PAGE_DELAY,
+        retry_delay=0.0 if jikan_transport is not None else fillermod.RETRY_429_DELAY,
+    )
     play_tokens: OrderedDict[str, dict] = OrderedDict()
     streams = CinemaStreams(cfgmod.cache_dir() / "cinema", aria2,
                             lambda: cfgmod.load_config()["cinema"].get("torrserver_url") or "",
@@ -299,6 +346,11 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
     app.state.pairing = pairing
     app.state.bind_host = "127.0.0.1"          # main() troca para 0.0.0.0 com lan_enabled
     base_hosts = {h.lower() for h in (allowed_hosts or ["127.0.0.1", "localhost", "testserver"])} | {"::1"}
+    env_allowed = os.environ.get("AIYORI_ALLOWED_HOSTS") or ""
+    for raw_item in env_allowed.split(","):
+        item = raw_item.strip().lower()
+        if item and item != "*":
+            base_hosts.add(item)
     lan_host_cache: dict = {"at": 0.0, "ips": set()}
 
     def https_host(cfg: dict) -> str:
@@ -341,11 +393,16 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
     LAN_OPEN = ("/pair", "/styles.css", "/fonts/", "/logo.png", "/favicon.ico", "/manifest.json", "/icon-192.png", "/icon-512.png")
     LAN_LOCAL_ONLY = ("/api/network/qr", "/api/network/rotate-token", "/api/system/", "/api/tts/kokoro/install", "/api/tools/aria2/install", "/api/player/external/",
                       "/api/backup/", "/api/storage/", "/api/cinema/addons", "/api/anime/addons",
-                      "/api/cinema/cache", "/api/cinema/engine", "/api/cinema/library", "/api/ai/local/", "/api/srs/sync")
+                      "/api/cinema/cache", "/api/cinema/engine", "/api/cinema/library", "/api/ai/local/", "/api/srs/sync",
+                      "/api/anilist/connect", "/api/anilist/disconnect", "/api/anilist/settings",
+                      "/api/mediastream/cleanup",
+                      "/api/plugins/install", "/api/plugins/registries/refresh")
 
     @app.middleware("http")
     async def lan_guard(request: Request, call_next):
         """Loopback livre; LAN só com lan_enabled + cookie de pareamento; admin só no computador."""
+        if request.url.path == "/api/health":
+            return await call_next(request)
         client = request.client.host if request.client else ""
         cfg = cfgmod.load_config()
         via_proxy = netmod.is_local_client(client) and proxied(request, cfg)
@@ -366,6 +423,7 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                                     status_code=401)
             return Response(status_code=303, headers={"Location": "/pair"})
         if path.startswith(LAN_LOCAL_ONLY) or (path == "/api/config" and request.method != "GET") \
+                or (path.startswith("/api/plugins") and request.method != "GET") \
                 or (path in ("/api/tts/kokoro", "/api/tts/cache") and request.method == "DELETE"):
             return JSONResponse({"detail": "Disponível só no computador onde o Hub roda."}, status_code=403)
         return await call_next(request)
@@ -503,6 +561,15 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                 "poster": meta.get("poster") or ""}
 
     # ---- status / config ------------------------------------------------------
+    @app.get("/api/health")
+    async def health():
+        return {
+            "ok": True,
+            "app": "Aiyori Hub",
+            "version": __version__,
+            "headless": platform_os.is_headless(),
+        }
+
     @app.get("/api/status")
     async def status(probe: int = 0):
         cfg = cfgmod.load_config()
@@ -789,7 +856,9 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         return {**public_cfg(saved), "is_local": True}         # só o próprio computador faz POST
 
     PLAYER_CHOICES = {"skip_mode": ("off", "button", "auto"), "visual_profile": ("original", "sharp", "vivid", "soft"),
-                      "sub_display": ("single", "dual"), "audio_pref": ("original", "dub")}
+                      "sub_display": ("single", "dual"), "audio_pref": ("original", "dub"),
+                      "video_mode": ("auto", "direct", "hls"),
+                      "video_quality": ("source", "1080p", "720p", "480p")}
     PLAYER_FLAGS = ("student_mode", "invert", "auto_play", "auto_next", "prewarm_next", "sub_blur_aux", "sub_off", "migrated")
     ACCENTS = ("sapphire", "violet", "emerald", "rose", "amber")
     THEMES = ("aiyori", "dark", "light")
@@ -899,6 +968,8 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
     def video_patch(patch: dict) -> None:
         if "video_encoder" in patch and patch["video_encoder"] not in ("auto", "cpu"):
             raise HTTPException(400, "encoder de vídeo inválido (auto ou cpu)")
+        if "mediastream_lan_quality" in patch and patch["mediastream_lan_quality"] not in ("source", "1080p", "720p", "480p"):
+            raise HTTPException(400, "qualidade padrão LAN inválida (source, 1080p, 720p ou 480p)")
         if "auto_transcode_after_download" in patch:
             patch["auto_transcode_after_download"] = bool(patch["auto_transcode_after_download"])
         if "media_cache_max_gb" in patch:
@@ -922,6 +993,95 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         name = name or cfgmod.load_config()["anilist"].get("username") or ""
         lists, stale, err = await al_call(anilist.user_list(name))
         return {"name": name, "lists": lists or [], "offline": bool(err), "error": err}
+
+    # ---- AniList OAuth Sync (opcional, bidirecional, fila offline) ----------
+    @app.get("/api/anilist/status")
+    async def anilist_sync_status():
+        return anilist_sync.status()
+
+    @app.post("/api/anilist/connect")
+    async def anilist_sync_connect(body: dict = Body(...)):
+        if not isinstance(body, dict):
+            raise HTTPException(400, "payload inválido")
+        token = str(body.get("token") or "").strip()
+        client_id = body.get("client_id")
+        auto_sync = body.get("auto_sync") if "auto_sync" in body else None
+        allow_downgrade = body.get("allow_downgrade") if "allow_downgrade" in body else None
+        try:
+            return await anilist_sync.connect(
+                token,
+                client_id=str(client_id).strip() if client_id is not None else None,
+                auto_sync=bool(auto_sync) if auto_sync is not None else None,
+                allow_downgrade=bool(allow_downgrade) if allow_downgrade is not None else None,
+            )
+        except AniListAuthError as e:
+            raise HTTPException(401, str(e)) from None
+        except AniListSyncError as e:
+            raise HTTPException(400, str(e)) from None
+
+    @app.post("/api/anilist/disconnect")
+    async def anilist_sync_disconnect(body: dict = Body(default={})):
+        clear_cache = bool(body.get("clear_cache")) if isinstance(body, dict) else False
+        return anilist_sync.disconnect(clear_cache=clear_cache)
+
+    @app.post("/api/anilist/settings")
+    async def anilist_sync_settings(body: dict = Body(...)):
+        if not isinstance(body, dict):
+            raise HTTPException(400, "payload inválido")
+        try:
+            return anilist_sync.update_settings(
+                auto_sync=bool(body["auto_sync"]) if "auto_sync" in body else None,
+                allow_downgrade=bool(body["allow_downgrade"]) if "allow_downgrade" in body else None,
+                client_id=str(body["client_id"]) if "client_id" in body else None,
+            )
+        except AniListSyncError as e:
+            raise HTTPException(400, str(e)) from None
+
+    @app.post("/api/anilist/sync")
+    async def anilist_sync_now():
+        try:
+            return await anilist_sync.sync_now()
+        except AniListSyncError as e:
+            raise HTTPException(400, str(e)) from None
+
+    @app.get("/api/anilist/list")
+    async def anilist_sync_list():
+        return anilist_sync.list_payload()
+
+    @app.get("/api/anilist/entry/{anilist_id}")
+    async def anilist_sync_entry_get(anilist_id: int):
+        if anilist_id <= 0:
+            raise HTTPException(400, "anilist_id inválido")
+        return anilist_sync.entry_payload(anilist_id)
+
+    @app.post("/api/anilist/entry/{anilist_id}")
+    async def anilist_sync_entry_post(anilist_id: int, body: dict = Body(...)):
+        if anilist_id <= 0:
+            raise HTTPException(400, "anilist_id inválido")
+        if not isinstance(body, dict):
+            raise HTTPException(400, "payload inválido")
+        prog = None
+        if "progress" in body and body["progress"] is not None:
+            try:
+                prog = int(body["progress"])
+            except (TypeError, ValueError):
+                raise HTTPException(400, "progresso inválido") from None
+        score = None
+        if "score" in body and body["score"] is not None:
+            try:
+                score = int(body["score"])
+            except (TypeError, ValueError):
+                raise HTTPException(400, "nota inválida") from None
+        status_val = str(body["status"]).strip().upper() if body.get("status") is not None else None
+        try:
+            return await anilist_sync.update_entry_manual(
+                anilist_id,
+                progress=prog,
+                status=status_val,
+                score=score,
+            )
+        except AniListSyncError as e:
+            raise HTTPException(400, str(e)) from None
 
     @app.get("/api/anilist/schedule")
     async def anilist_schedule(year: int | None = None, month: int | None = None, scope: str = "all"):
@@ -1038,6 +1198,67 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                 "source": "anizip" if z else ("streaming" if s else "fallback"),
             })
         return {"items": items, "total": total, "anizip": bool(zip_eps)}
+
+    async def _resolve_mal_id(anilist_id: int, media: dict | None = None) -> tuple[int | None, dict | None]:
+        cur = media or db.media_get(anilist_id)
+        if not cur:
+            m_fetched, _, _ = await al_call(anilist.details(anilist_id))
+            if m_fetched:
+                cur = m_fetched
+        raw_mal = (cur or {}).get("idMal")
+        mal_id = int(raw_mal) if isinstance(raw_mal, int) and raw_mal > 0 else None
+        if not mal_id:
+            row = db.anime_ids_get(anilist_id)
+            if row and row.get("mal"):
+                mal_id = int(row["mal"])
+            else:
+                with contextlib.suppress(Exception):
+                    resolved = await anime_ids.resolve(anilist_id, mal_id)
+                    if resolved and resolved.get("mal"):
+                        mal_id = int(resolved["mal"])
+        return (mal_id, cur)
+
+    @app.get("/api/anime/{anilist_id}/episode-flags")
+    async def anime_episode_flags(anilist_id: int):
+        if anilist_id <= 0:
+            raise HTTPException(400, "anilist_id inválido")
+        mal_id, media = await _resolve_mal_id(anilist_id)
+        status = str((media or {}).get("status") or "")
+        return await filler_service.get_episode_flags(anilist_id, mal_id=mal_id, status=status)
+
+    @app.get("/api/episodes/{episode_id}/skip-times")
+    async def episode_skip_times(episode_id: str):
+        f = db.file_get(episode_id)
+        if not f:
+            raise HTTPException(404, "arquivo não encontrado")
+        # Isolamento total do modo Cinema: arquivos TMDB / streams não-anime retornam vazio sem chamar ffprobe/AniSkip.
+        session = streams.get(episode_id)
+        if db.tmdb_link_get(episode_id) or (session and not session.info.get("anime")):
+            return {"file_id": episode_id, "mal_id": None, "episode": None, "segments": [], "sources": []}
+        file_path = Path(f["path"])
+        try:
+            file_mtime = file_path.stat().st_mtime if file_path.is_file() else f.get("mtime")
+        except OSError:
+            file_mtime = f.get("mtime")
+        duration = 0.0
+        cached_pr = probes.get(episode_id)
+        if cached_pr:
+            duration = float(cached_pr[1].duration or 0.0)
+        if duration <= 0:
+            prog = db.progress_get(episode_id)
+            if prog and prog.get("duration"):
+                duration = float(prog["duration"])
+        mal_id: int | None = None
+        if f.get("media_id"):
+            mal_id, _ = await _resolve_mal_id(int(f["media_id"]))
+        return await skip_service.get_skip_times(
+            file_id=episode_id,
+            file_path=file_path,
+            file_mtime=file_mtime,
+            mal_id=mal_id,
+            episode=f.get("episode"),
+            duration=duration,
+        )
 
     # ---- TMDB (Filmes & Séries) -----------------------------------------------
     def _tmdb_lang(lang: str = "") -> str:
@@ -1181,6 +1402,8 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         if not meta:
             raise HTTPException(404, "título não encontrado")
         provs = registry.enabled()
+        have = {p.id for p in provs}
+        provs = provs + plugin_manager.enabled_cinema_indexers(exclude_ids=have)
         if provider:
             provs = [p for p in provs if p.id in set(provider.split(","))]
         if not provs:
@@ -1338,6 +1561,7 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         db=db,
         jobs=jobs,
         hls=hls,
+        mediastream=mediastream,
         streams=streams,
         tq=tq,
         ext_player=ext_player,
@@ -1380,6 +1604,7 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         own_engine=own_engine,
         get_file=get_file,
         cinema_origin=cinema_origin,
+        anilist_sync=anilist_sync,
     )
 
     @app.post("/api/engine/test")
@@ -1507,6 +1732,8 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
 
     def enabled_providers(provider: str = "") -> list:
         provs = registry.enabled()
+        have = {p.id for p in provs}
+        provs = provs + plugin_manager.enabled_anime_providers(exclude_ids=have)
         if provider:
             provs = [p for p in provs if p.id in set(provider.split(","))]
         return provs
@@ -1840,10 +2067,12 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         """Valida URI (anti-SSRF), resolve chave Torznab e calcula pasta/título seguros."""
         uri = str(body.get("uri") or "").strip()
         if APIKEY_MARK in uri:   # link de indexador Torznab: repõe a apikey só aqui, no servidor
-            prof = registry.get(str(body.get("provider") or ""))
-            if not prof or not prof.get("apikey"):
+            prov_id = str(body.get("provider") or "")
+            prof = registry.get(prov_id)
+            apikey = (prof.get("apikey") if prof else "") or plugin_manager.get_apikey(prov_id)
+            if not apikey:
                 raise ValueError("link do indexador sem provedor/apikey correspondente")
-            uri = uri.replace(APIKEY_MARK, quote(prof["apikey"], safe=""))
+            uri = uri.replace(APIKEY_MARK, quote(apikey, safe=""))
         if not uri or len(uri) > 8000 or not registry.uri_allowed(uri):
             raise ValueError("link de download inválido (aceito: magnet ou http(s) público/de um serviço local cadastrado)")
         mode = body.get("mode") or default_mode
@@ -2026,8 +2255,10 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
     )
 
     async def cinema_provider_search(meta: dict, season: int | None, episode: int | None) -> dict:
-        """Provedores RSS/Torznab do usuário, para um título do Cinemeta."""
+        """Provedores RSS/Torznab do usuário, para um título do Cinemeta (isolado de plugins anime-only)."""
         provs = registry.enabled()
+        have = {p.id for p in provs}
+        provs = provs + plugin_manager.enabled_cinema_indexers(exclude_ids=have)
         if not provs:
             return {"results": [], "errors": [], "queries": [], "providers": 0}
         out = await media_matcher.aggregate_media(provs, meta, season=season, episode=episode, allow_pack=True)
@@ -2043,12 +2274,13 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         app, db=db, cfg=cfgmod.load_config, stremio=stremio, ids=anime_ids, tokens=play_tokens,
         max_tokens=cinema_routes.MAX_TOKENS, require_loopback=require_loopback)
 
+    plugin_routes.register(app, manager=plugin_manager, require_loopback=require_loopback)
     cinema_settings.register(app, db=db, scan_lock=scan_lock, require_loopback=require_loopback,
                              transport=stremio_transport)
 
     async def search_anime_next(media: dict, next_ep: int) -> list[dict]:
         cands: list[dict] = []
-        provs = registry.enabled()
+        provs = enabled_providers()
         if provs:
             agg = await provsearch.aggregate(provs, media, next_ep, cfgmod.load_config().get("downloads"))
             for item in agg.get("results") or []:
@@ -2056,10 +2288,12 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                 if not uri:
                     continue
                 if APIKEY_MARK in uri:
-                    prof = registry.get(str(item.get("provider") or ""))
-                    if not prof or not prof.get("apikey"):
+                    prov_id = str(item.get("provider") or "")
+                    prof = registry.get(prov_id)
+                    apikey = (prof.get("apikey") if prof else "") or plugin_manager.get_apikey(prov_id)
+                    if not apikey:
                         continue
-                    uri = uri.replace(APIKEY_MARK, quote(prof["apikey"], safe=""))
+                    uri = uri.replace(APIKEY_MARK, quote(apikey, safe=""))
                 if not registry.uri_allowed(uri):
                     continue
                 cands.append({
@@ -2329,6 +2563,8 @@ def open_folder_native(path: Path) -> None:
 
 
 def _launch_browser(url: str, app_exe: str = "") -> None:
+    if platform_os.is_headless():
+        return
     import webbrowser
 
     if app_exe and Path(app_exe).is_file():
@@ -2347,9 +2583,12 @@ def main() -> None:
     import uvicorn
 
     cfg = cfgmod.load_config()
+    env_port = (os.environ.get("AIYORI_HUB_PORT") or "").strip()
+    default_port = int(env_port) if env_port.isdigit() and 1 <= int(env_port) <= 65535 else int(cfg.get("port") or cfgmod.HUB_PORT)
+    env_host = (os.environ.get("AIYORI_HUB_HOST") or "").strip()
     ap = argparse.ArgumentParser(description="Aiyori Hub")
-    ap.add_argument("--port", type=int, default=int(cfg.get("port") or cfgmod.HUB_PORT))
-    ap.add_argument("--host", default="")
+    ap.add_argument("--port", type=int, default=default_port)
+    ap.add_argument("--host", default=env_host)
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--browser-app", default="")
     ap.add_argument("--sidecar", action="store_true", help="Executa em modo sidecar (Tauri v2)")
@@ -2361,19 +2600,19 @@ def main() -> None:
 
         raise SystemExit(
             sidecar.run_sidecar(
-                host=args.host or "127.0.0.1",
+                host=args.host or env_host or "127.0.0.1",
                 port=args.port,
                 parent_pid=args.parent_pid,
                 log_file=Path(args.log_file) if args.log_file else None,
             )
         )
     url = f"http://127.0.0.1:{args.port}/"
-    host = args.host or ("0.0.0.0" if cfg.get("lan_enabled") else "127.0.0.1")
+    host = args.host or env_host or ("0.0.0.0" if cfg.get("lan_enabled") else "127.0.0.1")
     if host == "0.0.0.0":
         ips = netmod.lan_ips()
         print(f"[Aiyori Hub] Modo Celular ativo: http://{ips[0] if ips else '<IP da rede>'}:{args.port}/ "
               "(pareie pelo QR em Configurações)")
-    if not args.no_browser:
+    if not args.no_browser and not platform_os.is_headless():
         threading.Timer(1.2, lambda: _launch_browser(url, args.browser_app)).start()
     app = create_app()
     app.state.bind_host = host

@@ -29,6 +29,7 @@
   <script src="/modules/catalog-views.js" defer></script>
   <script src="/modules/settings-view.js" defer></script>
   <script src="/modules/remote-view.js" defer></script>
+  <script src="/modules/plugins-view.js" defer></script>
   <script src="/prefs.js" defer></script>
   <script src="/shortcuts.js" defer></script>
   <script src="/downloads.js" defer></script>
@@ -97,6 +98,10 @@
         <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5a2.5 2.5 0 0 1 5 0V6h4a1 1 0 0 1 1 1v4h-1.5a2.5 2.5 0 0 0 0 5H19v4a1 1 0 0 1-1 1h-4v-1.5a2.5 2.5 0 0 0-5 0V21H5a1 1 0 0 1-1-1v-4h1.5a2.5 2.5 0 0 0 0-5H4V7a1 1 0 0 1 1-1h4Z"/></svg>
         <span data-i18n="movies.nav_addons">Addons</span>
       </a>
+      <a href="#/movies/plugins" data-mode="cinema" data-nav="movies-plugins" data-tip="Plugins" data-i18n-tip="nav.plugins">
+        <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v4M6 6h12v4a6 6 0 0 1-12 0V6ZM9 18v4M15 18v4"/></svg>
+        <span data-i18n="nav.plugins">Plugins</span>
+      </a>
       <a href="#/movies?type=movie" data-mode="cinema" data-nav="movies-movie" data-tip="Filmes" data-i18n-tip="movies.nav_movies">
         <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 12h20"/></svg>
         <span data-i18n="movies.nav_movies">Filmes</span>
@@ -128,6 +133,10 @@
     </nav>
     <div class="side-foot">
       <nav class="side-bottom">
+        <a href="#/plugins" data-mode="anime" data-nav="plugins" data-tip="Plugins" data-i18n-tip="nav.plugins">
+          <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v4M6 6h12v4a6 6 0 0 1-12 0V6ZM9 18v4M15 18v4"/></svg>
+          <span data-i18n="nav.plugins">Plugins</span>
+        </a>
         <a href="#/providers" data-mode="anime" data-nav="providers" data-tip="Provedores" data-i18n-tip="nav.providers">
           <svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a7.9 7.9 0 0 0 0-6M4.6 9a7.9 7.9 0 0 0 0 6M15.8 18.5a11.5 11.5 0 0 0 0-13M8.2 5.5a11.5 11.5 0 0 0 0 13"/></svg>
           <span data-i18n="nav.providers">Provedores</span>
@@ -201,6 +210,7 @@
       <a href="#/movies?type=tv" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="m17 2-5 5-5-5"/></svg><span data-i18n="movies.nav_series">Séries</span></a>
       <a href="#/movies/discover" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m16.24 7.76-2.12 6.36-6.36 2.12 2.12-6.36Z"/></svg><span data-i18n="movies.nav_discover">Descobrir</span></a>
       <a href="#/movies/addons" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4.5a2.5 2.5 0 0 1 5 0V6h4a1 1 0 0 1 1 1v4h-1.5a2.5 2.5 0 0 0 0 5H19v4a1 1 0 0 1-1 1h-4v-1.5a2.5 2.5 0 0 0-5 0V21H5a1 1 0 0 1-1-1v-4h1.5a2.5 2.5 0 0 0 0-5H4V7a1 1 0 0 1 1-1h4Z"/></svg><span data-i18n="movies.nav_addons">Addons</span></a>
+      <a href="#/movies/plugins" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v4M6 6h12v4a6 6 0 0 1-12 0V6ZM9 18v4M15 18v4"/></svg><span data-i18n="nav.plugins">Plugins</span></a>
       <a href="#/movies/library" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span data-i18n="movies.nav_library">Biblioteca</span></a>
       <a href="#/movies/notebook" data-mode="cinema"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4a2 2 0 0 1 2-2h12v18H7a2 2 0 0 0-2 2Z"/><path d="M5 20V4"/></svg><span data-i18n="movies.nav_notebook">Caderno</span></a>
       <a href="#/calendar" data-mode="anime"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/></svg><span data-i18n="nav.calendar">Calendário</span></a>
@@ -208,6 +218,7 @@
       <a href="#/lists" data-mode="anime"><span class="ico">☰</span><span data-i18n="nav.lists">Minhas listas</span></a>
       <a href="#/offline" data-mode="anime"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M12 8v7M9 12l3 3 3-3"/></svg><span data-i18n="off.list_title">Baixados no aparelho</span></a>
       <a href="#/remote"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><circle cx="12" cy="17" r="1"/><path d="M10 6h4"/></svg><span data-i18n="nav.remote">Controle Remoto</span><span class="rm-nav-dot" data-remote-dot hidden aria-hidden="true"></span></a>
+      <a href="#/plugins" data-mode="anime"><svg class="ico-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v4M6 6h12v4a6 6 0 0 1-12 0V6ZM9 18v4M15 18v4"/></svg><span data-i18n="nav.plugins">Plugins</span></a>
       <a href="#/providers" data-mode="anime"><span class="ico">⌁</span><span data-i18n="nav.providers">Provedores</span></a>
       <a href="#/settings"><span class="ico">⚙</span><span data-i18n="nav.settings">Configurações</span></a>
     </div>
@@ -236,7 +247,7 @@
     <div class="pl-loading" id="pl-loading" hidden><span class="spin"></span><span id="pl-loading-text" data-i18n="pl.preparing">Preparando…</span><div class="pl-prog" id="pl-prog" hidden><i></i></div></div>
     <div class="pl-top">
       <button class="pl-btn pl-exit" id="pl-close" type="button" title="Sair do episódio (Esc)" aria-label="Sair do episódio (Esc)" data-i18n-title="p.exit" data-i18n-aria="p.exit"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg></button>
-      <div class="pl-title"><span id="pl-title"></span><div class="pl-epline"><b id="pl-ep"></b><span id="pl-sub"></span></div></div>
+      <div class="pl-title"><span id="pl-title"></span><div class="pl-epline"><b id="pl-ep"></b><span id="pl-sub"></span><span class="pl-stream-badge" id="pl-stream-badge" hidden></span></div></div>
       <button class="btn ghost pl-keep" id="pl-keep" type="button" data-i18n="movies.keep" hidden>Manter na biblioteca</button>
     </div>
     <div class="pl-bottom" id="pl-bottom">
