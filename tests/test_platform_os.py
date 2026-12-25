@@ -236,7 +236,7 @@ def test_sidecar_port_ready_line_and_logging(tmp_path: Path) -> None:
         assert any(isinstance(h, RotatingFileHandler) for h in root.handlers)
     finally:
         for h in list(root.handlers):
-            if getattr(h, "_aiyori_tray_handler", False):
+            if getattr(h, "_aiyori_sidecar_handler", False):
                 root.removeHandler(h)
                 h.close()
         root.handlers[:] = orig_handlers

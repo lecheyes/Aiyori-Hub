@@ -22,7 +22,7 @@ flowchart LR
 
 ## Desktop Shell (`src-tauri/`)
 
-Rust crate built with Tauri v2 and bundled as a Windows NSIS installer.
+Rust crate built with Tauri v2 and packaged for cross-platform desktop distribution: Windows (NSIS), Linux (`.AppImage`/`.deb`), and macOS (`.dmg`/`.app.tar.gz`).
 
 | File | Responsibility |
 | --- | --- |
@@ -42,11 +42,11 @@ Python 3.12 + FastAPI + SQLite (WAL). [`server.py`](../hub/server.py) builds the
 
 | Area | Modules |
 | --- | --- |
-| Core | `server.py`, `config.py`, `db.py`, `paths.py`, `network.py`, `httpclient.py` |
-| Anime metadata | `anilist.py` (public GraphQL), `anizip.py`, `anime_ids.py`, `anime_routes.py` |
+| Core | `server.py`, `sidecar.py`, `config.py`, `db.py`, `paths.py`, `platform_os.py`, `network.py`, `httpclient.py` |
+| Anime metadata | `anilist.py` (public GraphQL), `anilist_sync.py`, `anizip.py`, `anime_ids.py`, `anime_routes.py`, `skip_times.py`, `fillers.py` |
 | Cinema | `cinema_routes.py`, `cinema_stream.py`, `cinema_settings.py`, `cinema_extras.py`, `stremio.py`, `tmdb.py`, `standalone_engine.py` |
-| Library and playback | `scanner.py`, `media.py`, `hls.py`, `player_routes.py`, `subtitles.py`, `auto_next.py`, `prewarm.py`, `external_player.py` |
-| Providers | `providers/` (generic drivers; domains only in `providers/catalog.json`) |
+| Library and playback | `scanner.py`, `media.py`, `mediastream.py`, `hls.py`, `player_routes.py`, `subtitles.py`, `auto_next.py`, `prewarm.py`, `external_player.py` |
+| Plugins & Providers | `plugins.py`, `plugin_routes.py`, `providers/` (generic drivers; domains only in `providers/catalog.json`) |
 | Downloads | `downloaders/` (`aria2.py`, `aria2_installer.py`, `torrent.py`, `pipeline.py`) |
 | Study / AI | `study_routes.py` (vocabulary, SRS sync, TTS), `translate_queue.py`, `tts.py` |
 | Remote broker | `remote_routes.py` (`/ws/remote`) |
@@ -57,7 +57,7 @@ User data lives in `data/` when running from source, or `%LocalAppData%\AiyoriHu
 
 ## Frontend (`web/`)
 
-Vanilla HTML/CSS/JS, no bundler. `index.html` loads classic scripts; views live in `app.js`, `cinema.js`, `movies.js`, `calendar.js`, `downloads.js` and `web/modules/` (`catalog-views.js`, `settings-view.js`, `remote-view.js`, `player-subs.js`, `player-study.js`). The player stack is `player.js`, `playerbar.js`, `player-menu.js`, `look.js`, `study.js`.
+Vanilla HTML/CSS/JS, no bundler. `index.html` loads classic scripts; views live in `app.js`, `cinema.js`, `movies.js`, `calendar.js`, `downloads.js` and `web/modules/` (`catalog-views.js`, `plugins-view.js`, `settings-view.js`, `remote-view.js`, `player-subs.js`, `player-study.js`). The player stack is `player.js`, `playerbar.js`, `player-menu.js`, `look.js`, `study.js`.
 
 - **Modes:** Anime and Cinema are isolated by `document.documentElement.dataset.appMode`; Cinema only calls `/api/cinema/*`.
 - **i18n:** `i18n.js` + `web/lang/{pt-BR,en,es,ja}.js` with exact key parity.

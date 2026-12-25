@@ -7,5 +7,3 @@ imageio-ffmpeg>=0.5,<1
 edge-tts>=7.0,<8
 kokoro-onnx>=0.4,<1
 onnxruntime>=1.19,<2
-pystray>=0.19,<1
-Pillow>=10.0,<14

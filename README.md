@@ -20,16 +20,16 @@ Local-first desktop hub for watching anime, movies, and series with dual subtitl
 | :---: | :---: |
 | ![Aiyori Hub weekly release calendar](docs/screenshots/animes-calendar.png) | ![Aiyori Hub Cinema mode home screen](docs/screenshots/cinema-movies.png) |
 
-| Cinema — Addons | Mobile Remote (`390×844`) |
+| Unified Plugins | Mobile Remote (`390×844`) |
 | :---: | :---: |
-| ![Aiyori Hub Cinema addons manager](docs/screenshots/cinema-addons.png) | ![Aiyori Hub mobile remote control](docs/screenshots/mobile-remote.png) |
+| ![Aiyori Hub unified Plugins manager](docs/screenshots/plugins.png) | ![Aiyori Hub mobile remote control](docs/screenshots/mobile-remote.png) |
 
 ## Key Features
 
-- **Desktop App (Tauri v2 + Python sidecar) & Headless Docker:** Cross-platform desktop builds (Windows NSIS, Linux `.AppImage`/`.deb`, macOS `.dmg`/`.app.tar.gz`) with native system tray, managed sidecar lifecycle (`--onedir`), in-app one-click signed auto-updater (`latest.json` + `SHA256SUMS.txt`), one-click `aria2c` installer, and headless Docker support (`Dockerfile` / `docker-compose.yml`).
+- **Desktop App (Tauri v2 + Python sidecar) & Headless Docker:** Cross-platform desktop builds (Windows NSIS, Linux `.AppImage`/`.deb`, macOS `.dmg`/`.app.tar.gz`) with native system tray, managed sidecar lifecycle (`--onedir`), subtle header update indicator, automatic *What's New* modal, in-app one-click signed auto-updater (`latest.json` + `SHA256SUMS.txt`), one-click `aria2c` installer, and headless Docker support (`Dockerfile` / `docker-compose.yml`).
 - **Bidirectional AniList OAuth Sync (opt-in):** Automatic progress sync at `>= 85%` watched, rewatch downgrade protection, and an offline retry queue.
 - **On-Demand Mediastream & Smart Playback:** FFmpeg/HLS & fMP4 mediastream with separated `.ass`/`.srt` subtitles (no burn-in, preserving Study/Spoiler mode), local AniSkip + MKV chapters Skip OP/ED (`Shift+S`), and Jikan Filler/Recap badges.
-- **Unified Plugins Tab (`#/plugins` & `#/movies/plugins`):** Declarative Anime indexers and Stremio addons managed in one place.
+- **Unified Plugins Tab (`#/plugins` & `#/movies/plugins`):** Declarative Anime indexers and Stremio addons managed in one place with **Edit JSON**, **Test search**, priority reordering (`↑`/`↓`), and interactive **Configure** modals.
 - **LAN Mobile Remote (`#/remote`):** Opt-in local-network PWA paired via QR code or 6-digit PIN (`/pair`). Streams live video from the browser companion over WebRTC up to `1080p` (`1080p | 720p | 480p`), syncs dual subtitles in real time, and sends playback/episode commands over `/ws/remote`.
 - **Crunchyroll Catalog & Playback Controls on Mobile:** Browse *Continue Watching*, *My List*, **Explore** (*Popular*, *New*, *Simulcast*, genre selector, and *Load more*), *Search*, and *Seasons → Episodes* drill-down from your phone. Switch audio versions, source subtitle tracks, and AI target languages directly from `#/remote`, plus **Skip Intro** with automatic `+1:30` Bitmovin fallback.
 - **Unified Search Autocomplete:** Instant, race-safe search suggestions in both Anime (AniList) and Cinema (TMDB / addons) modes with full keyboard navigation (`ArrowUp`/`ArrowDown`/`Enter`/`Escape`) and strict mode isolation.
@@ -61,21 +61,20 @@ The Hub binds to `127.0.0.1:18770` by default. LAN access is disabled until expl
 
 ## Quick Start
 
-### Windows Installer (recommended)
-1. Download the latest NSIS installer from [GitHub Releases](https://github.com/lecheyes/Aiyori-Hub/releases/latest) (verify checksums with `SHA256SUMS.txt`).
-2. Run the installer and launch **Aiyori Hub** from the Start Menu or system tray.
+### Desktop Installer (recommended)
+1. Download the latest Tauri v2 installer for your platform from [GitHub Releases](https://github.com/lecheyes/Aiyori-Hub/releases/latest) — Windows (NSIS), Linux (`.AppImage`/`.deb`), or macOS (`.dmg`/`.app.tar.gz`) — and verify checksums with `SHA256SUMS.txt`.
+2. Run the installer and launch **Aiyori Hub** from your app menu or system tray.
 3. For browser playback, WebRTC remote streaming, Crunchyroll catalog browsing, and SRS sync, install the companion extension: [lecheyes/aiyori-extension](https://github.com/lecheyes/aiyori-extension) (`v2.2.0`).
 
-### Run from Source (Windows)
-Prerequisites: Python `3.12`, Node.js `20+`, and (for Tauri builds) Rust stable with Tauri v2 prerequisites.
+### Docker (Headless / NAS)
+See [docs/DOCKER.md](docs/DOCKER.md) for persistent volume mappings and LAN settings:
 
 ```powershell
-# Automated setup (creates venv, installs dependencies, optionally fetches aria2c)
-.\1_Instalar.bat
-.\2_Iniciar_Hub.bat
+docker compose up -d
 ```
 
-Or manually:
+### Run from Source
+Prerequisites: Python `3.12`, Node.js `20+`, and (for Tauri builds) Rust stable with Tauri v2 prerequisites.
 
 ```powershell
 python -m venv venv
@@ -86,7 +85,7 @@ venv\Scripts\python.exe -m hub.server
 For Tauri desktop development:
 
 ```powershell
-.\dev_tauri.bat
+cd src-tauri && cargo tauri dev
 ```
 
 ### Privacy & Cost
@@ -99,7 +98,7 @@ Run the same checks executed in CI:
 ```powershell
 Get-ChildItem web -Recurse -Filter *.js | ForEach-Object { node --check $_.FullName }
 node --test tests/test_web_sanity.mjs
-venv\Scripts\python.exe -m pytest tests/test_remote.py tests/test_local_ai.py tests/test_platform_os.py tests/test_diagnostics.py tests/test_offline.py tests/test_audio.py tests/test_tray.py -q
+venv\Scripts\python.exe -m pytest tests/test_plugins.py tests/test_mediastream.py tests/test_anilist_sync.py tests/test_skip_and_fillers.py tests/test_cross_platform_release.py tests/test_remote.py tests/test_local_ai.py tests/test_platform_os.py tests/test_diagnostics.py tests/test_offline.py tests/test_audio.py -q
 venv\Scripts\python.exe tests/test_hub.py
 cd src-tauri
 cargo check

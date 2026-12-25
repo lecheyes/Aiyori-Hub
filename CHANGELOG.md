@@ -125,7 +125,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Notas de Atualização
 - Compatível com bancos `hub.db` da `v1.0.0`: colunas de sincronização SRS (`updated_at` e `deleted_at`) são adicionadas automaticamente na inicialização.
-- Para utilizar Controle Remoto, Catálogo Crunchyroll, Drawer da Extensão e Sync SRS, atualize também a extensão complementar **Aiyori / TradutorAnime** para a versão compatível.
+- Para utilizar Controle Remoto, Catálogo Crunchyroll, Drawer da Extensão e Sync SRS, atualize também a extensão complementar **Aiyori Extension** para a versão compatível.
 
 ## [1.0.0]
 

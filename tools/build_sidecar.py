@@ -58,16 +58,13 @@ HIDDEN_IMPORTS: list[str] = [
     "httpx",
     "httpcore",
     "certifi",
-    # Mídia, legendas, imagem e TTS opcionais
+    # Mídia, legendas e TTS opcionais
     "pysubs2",
-    "PIL",
-    "PIL.Image",
     "edge_tts",
     "imageio_ffmpeg",
     # Módulos internos importados dinamicamente ou tardiamente
     "hub.server",
     "hub.remote_routes",
-    "hub.tray",
     "hub.config",
     "hub.paths",
     "hub.platform_os",
@@ -96,7 +93,6 @@ EXCLUDES: list[str] = [
     "jupyter",
     "notebook",
     "pandas",
-    "pystray",
     "tests",
 ]
 

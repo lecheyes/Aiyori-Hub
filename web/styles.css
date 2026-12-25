@@ -338,7 +338,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .glass { background: var(--glass); border: 1px solid var(--glass-border);
   backdrop-filter: blur(var(--blur)) saturate(1.2); -webkit-backdrop-filter: blur(var(--blur)) saturate(1.2);
   border-radius: var(--radius); box-shadow: var(--shadow); }
-.glass-soft { background: var(--glass-soft); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
 /* Itens repetidos/roláveis: mesma superfície translúcida + borda, sem backdrop-filter. Cada um virava uma
    render surface na GPU reamostrando o fundo a cada quadro de rolagem; o fundo atrás deles já é a .backdrop
    com blur(80px), então o desfoque extra não aparecia. Vidro fosco fica só em barras, diálogos e painéis. */
@@ -812,7 +811,6 @@ code.cmd { display: block; padding: 8px 12px; margin: 6px 0; border-radius: 8px;
 .epb:hover { border-color: var(--accent); color: var(--text); }
 .epb.have { background: rgba(var(--ok-rgb),.18); border-color: rgba(var(--ok-rgb),.5); color: var(--ok); }
 .epb.busy { background: rgba(var(--brand-rgb),.18); color: var(--accent); }
-.src-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 14px; margin-bottom: 12px; }
 .ep-in { width: 80px; }
 .chip.pack { background: rgba(var(--warn-rgb),.18); color: var(--warn); }
 .chip.single { background: rgba(var(--brand-rgb),.2); color: var(--accent); }
@@ -838,28 +836,9 @@ a.btn { text-decoration: none; }
 .btn.small { padding: 4px 10px; font-size: 12px; min-height: 30px; }
 details.advanced > summary { cursor: pointer; font-weight: 600; }
 details.advanced[open] > summary { margin-bottom: 12px; }
-.onboard { padding: 20px 22px; margin: 18px 0; }
-.onboard h2 { margin-top: 0; }
-.ob-steps { list-style: none; padding: 0; margin: 0 0 14px; display: flex; flex-direction: column; gap: 14px; }
-.ob-steps li { display: flex; gap: 12px; align-items: flex-start; }
-.ob-steps li p { margin: 4px 0 8px; }
-.ob-mark { width: 22px; flex: none; text-align: center; color: var(--muted); }
-.ob-steps li.done .ob-mark { color: var(--ok); }
 
 /* ---------- Passo 3: menu Legendas, glossário e flashcards ---------- */
-.pl-ccbtn { padding: 6px 10px; font-size: 12px; white-space: nowrap; }
-.pl-ccbtn.on { background: rgba(var(--brand-rgb),.32); border-color: var(--brand); }
-.pl-ccbtn span { color: var(--accent); font-weight: 600; }
-.cc-active { margin: 0; font-size: 12px; }
-.cc-sub { margin-top: 4px; font-size: 13px; }
-.cc-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.cc-actions .btn { padding: 6px 8px; font-size: 12px; }
 .cc-results { display: flex; flex-direction: column; gap: 8px; max-height: 52vh; overflow: auto; }
-.cc-res { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center; padding: 10px 12px;
-  border: 1px solid var(--glass-border); border-radius: 10px; background: var(--glass-soft); }
-.cc-res-main { min-width: 0; }
-.cc-res-main b { display: block; overflow-wrap: anywhere; font-size: 13px; }
-.cc-res-main .muted { font-size: 12px; }
 .gloss-form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .gloss-form input:nth-of-type(3) { grid-column: 1 / -1; }
 .gloss-form .btn { grid-column: 1 / -1; justify-self: start; }
@@ -887,7 +866,7 @@ details.advanced[open] > summary { margin-bottom: 12px; }
 .fc-answer { font-size: 20px; color: var(--accent) !important; font-weight: 600; }
 .fc-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
 .btn.bad { border-color: var(--bad); color: var(--bad); }
-@media (max-width: 560px) { .gloss-form, .cc-actions, .local-model-row { grid-template-columns: 1fr; } }
+@media (max-width: 560px) { .gloss-form, .local-model-row { grid-template-columns: 1fr; } }
 
 /* =====================================================================================
    Passo 4 — animações (só transform/opacity), skeletons, sheets, Modo Celular e mobile
@@ -1158,7 +1137,6 @@ html[data-theme]:not([data-app-mode="cinema"]) .epb.sel:hover { background: var(
   .player .pl-look:not([hidden]) { animation: sheet-in .34s var(--ease) backwards; }
   .player .pl-look.closing { animation: sheet-out .22s var(--ease-io) both; }
   .look-row { grid-template-columns: 96px minmax(0, 1fr) 44px; min-height: 40px; }
-  .cc-actions .btn { min-height: 44px; }
 }
 
 /* =====================================================================================
@@ -1840,8 +1818,6 @@ body.side-expanded .app-sw-btn > span { display: inline; min-width: 0; }
 .cinema-card-title { font-size: 14px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cinema-card-sub { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 6px; }
 
-.cinema-loadmore { display: flex; justify-content: center; margin: 24px 0 8px; }
-
 .cinema-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 12px; margin-bottom: 12px; }
 .cinema-filters select { min-width: 128px; height: 36px; padding: 0 10px; border-radius: 8px; font-size: 13px; }
 .cinema-rel { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; }
@@ -1879,7 +1855,7 @@ body.side-expanded .app-sw-btn > span { display: inline; min-width: 0; }
 .cinema-warn:empty { display: none; }
 .cinema-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; align-items: start; }
 .cinema-detail.split { grid-template-columns: minmax(0, 1fr) minmax(320px, 420px); }
-.cinema-sources, .cinema-group, .cinema-addons { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.cinema-sources, .cinema-addons { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .cinema-sources-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .cinema-sources .cinema-rel { grid-template-columns: minmax(0, 1fr); }
 .cinema-stream-desc { color: var(--muted); font-size: 12.5px; white-space: pre-line; word-break: break-word; }
@@ -2746,8 +2722,6 @@ input.rm-cat-input::-webkit-search-cancel-button { -webkit-appearance: none; app
 .epc.no-thumb { grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 10px 12px; }
 .epc.no-thumb .epc-state { position: static; }
 .epc.no-thumb .epc-bar { position: static; margin-top: 6px; border-radius: 999px; }
-.ep-card.no-thumb .ep-thumb { display: none; }
-.ep-card.no-thumb { min-height: 0; }
 @media (max-width: 680px) {
   .plg-page { padding-top: 12px; gap: 12px; }
   .plg-head { flex-direction: column; }
