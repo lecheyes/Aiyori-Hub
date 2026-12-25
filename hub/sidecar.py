@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 import signal
 import socket
@@ -25,12 +26,15 @@ import uvicorn
 
 from . import __version__
 from . import config as cfgmod
+from . import paths as pathmod
 from . import platform_os
-from . import tray
 
 READY_PREFIX = "AIYORI_SIDECAR_READY"
 SHUTDOWN_COMMAND = "AIYORI_SIDECAR_SHUTDOWN"
 DEFAULT_WATCHDOG_INTERVAL = 1.0
+LOG_MAX_BYTES = 2 * 1024 * 1024
+LOG_BACKUP_COUNT = 3
+_HANDLER_ATTR = "_aiyori_sidecar_handler"
 
 _log = logging.getLogger("aiyori.sidecar")
 
@@ -77,9 +81,73 @@ def emit_ready(host: str, port: int, version: str = __version__, *, stream=None)
     return line
 
 
-def configure_sidecar_logging(log_file: Path | None = None) -> Path:
-    """Reusa a configuração segura de logs rotativos (suporta ``stdout=None``/``stderr=None``)."""
-    return tray.configure_logging(log_file=log_file)
+class _LogStream:
+    """Stream seguro para processos sem console: evita ``None`` e responde ``isatty() == False``."""
+
+    encoding = "utf-8"
+
+    def __init__(self, logger: logging.Logger, level: int) -> None:
+        self._logger = logger
+        self._level = level
+
+    def write(self, msg: str) -> int:
+        if not msg:
+            return 0
+        for raw_line in str(msg).splitlines():
+            line = raw_line.strip()
+            if line:
+                self._logger.log(self._level, line)
+        return len(msg)
+
+    def flush(self) -> None:
+        return None
+
+    def isatty(self) -> bool:
+        return False
+
+
+def configure_sidecar_logging(
+    log_file: Path | None = None,
+    *,
+    log_dir: Path | None = None,
+    redirect_stdio: bool | None = None,
+) -> Path:
+    """Configura log rotativo em ``data/logs/hub.log`` e redireciona stdio nulo (``stdout=None``/``stderr=None``)."""
+    if log_file is not None:
+        target_file = Path(log_file)
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        target_dir = Path(log_dir) if log_dir is not None else (pathmod.user_data_dir() / "logs")
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target_file = target_dir / "hub.log"
+
+    root = logging.getLogger()
+    for existing in list(root.handlers):
+        if getattr(existing, _HANDLER_ATTR, False):
+            root.removeHandler(existing)
+            try:
+                existing.close()
+            except OSError:
+                pass
+
+    handler = RotatingFileHandler(
+        target_file,
+        maxBytes=LOG_MAX_BYTES,
+        backupCount=LOG_BACKUP_COUNT,
+        encoding="utf-8",
+    )
+    handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    setattr(handler, _HANDLER_ATTR, True)
+    root.addHandler(handler)
+    if root.level == logging.NOTSET or root.level > logging.INFO:
+        root.setLevel(logging.INFO)
+
+    stdio_logger = logging.getLogger("aiyori.stdio")
+    if redirect_stdio is True or (redirect_stdio is None and sys.stdout is None):
+        sys.stdout = _LogStream(stdio_logger, logging.INFO)  # type: ignore[assignment]
+    if redirect_stdio is True or (redirect_stdio is None and sys.stderr is None):
+        sys.stderr = _LogStream(stdio_logger, logging.ERROR)  # type: ignore[assignment]
+    return target_file
 
 
 def start_parent_watchdog(

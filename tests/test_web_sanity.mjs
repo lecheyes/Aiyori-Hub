@@ -274,7 +274,7 @@ test('módulos em web/modules/, precache SW r4 e botão de diagnóstico i18n', (
   const html = fs.readFileSync(path.join(WEB_DIR, 'index.html'), 'utf8');
   const settingsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'settings-view.js'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r32'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r33'/);
   assert.match(swSrc, /const\s+OFF\s*=\s*'aiyori-offline-v1'/);
 
   const moduleFiles = listJsFiles(path.join(WEB_DIR, 'modules')).map((f) => `/modules/${f}`);
@@ -741,7 +741,6 @@ test('Cinema ↔ Animes: cancelamento por AbortSignal, limpeza de ciclo de vida 
   assert.match(cinemaSrc, /\/api\/cinema\/meta\/.*\{ signal \}/);
   assert.match(cinemaSrc, /\/api\/cinema\/streams\/.*\{ signal \}/);
   assert.match(cinemaSrc, /\/api\/cinema\/discover\?.*\{ signal \}/);
-  assert.match(cinemaSrc, /\/api\/cinema\/addons'.*\{ signal \}/);
   assert.match(cinemaSrc, /r\.duration\s*>\s*0\s*\?/);
 
   assert.match(moviesSrc, /Number\(item\.vote_average\s*\|\|\s*item\.rating\s*\|\|\s*0\)/);
@@ -819,7 +818,7 @@ test('desktop shell: delegação de links externos, contextmenu, atalhos de brow
   const appSrc = fs.readFileSync(path.join(WEB_DIR, 'app.js'), 'utf8');
   const swSrc = fs.readFileSync(path.join(WEB_DIR, 'sw.js'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r32'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r33'/);
   assert.match(appSrc, /function\s+isTauriDesktop\(/);
   assert.match(appSrc, /function\s+isExternalHttpUrl\(/);
   assert.match(appSrc, /function\s+openExternalUrl\(/);
@@ -855,7 +854,7 @@ test('Fase 2 v3.0: Skip OP/ED/Recap, selos Filler/Recap, paridade i18n e SW r27'
   const stylesSrc = fs.readFileSync(path.join(WEB_DIR, 'styles.css'), 'utf8');
   const playerCssSrc = fs.readFileSync(path.join(WEB_DIR, 'player.css'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r32'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r33'/);
 
   // Chaves i18n nos 4 locales (sem emojis).
   const requiredKeys = [
@@ -909,7 +908,7 @@ test('Fase 3 v3.0: AniList OAuth Sync, isolamento Cinema, i18n sem emojis e SW r
   const listsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'catalog-views.js'), 'utf8');
   const stylesSrc = fs.readFileSync(path.join(WEB_DIR, 'styles.css'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r32'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r33'/);
   assert.match(settingsSrc, /id:\s*'anilist-sync-panel'/);
   assert.match(settingsSrc, /\/api\/anilist\/connect/);
   assert.match(settingsSrc, /\/api\/anilist\/disconnect/);
@@ -957,7 +956,7 @@ test('Fase 4 v3.0: Mediastream FFmpeg/HLS, legendas separadas, i18n sem emojis e
   const settingsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'settings-view.js'), 'utf8');
   const playerCss = fs.readFileSync(path.join(WEB_DIR, 'player.css'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r32'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r33'/);
   assert.match(swSrc, /p\.startsWith\('\/api\/mediastream\/'\)/);
   assert.match(swSrc, /\\\.?\(m3u8\|ts\|m4s\)|\\.\(m3u8\|ts\|m4s\)/);
 
@@ -1006,7 +1005,7 @@ test('Fase 5 v3.0: Aba unificada Plugins, escopo Cinema/Animes, tokens CSS, i18n
   const cinSetSrc = fs.readFileSync(path.join(WEB_DIR, 'cinema-settings.js'), 'utf8');
   const stylesSrc = fs.readFileSync(path.join(WEB_DIR, 'styles.css'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r32'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r33'/);
   assert.ok(html.includes('<script src="/modules/plugins-view.js" defer></script>'));
   assert.ok(html.includes('href="#/plugins"'));
   assert.ok(html.includes('href="#/movies/plugins"'));

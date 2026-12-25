@@ -1,4 +1,4 @@
-# Aiyori Hub (`v3.0.0`)
+# Aiyori Hub (`v3.1.0`)
 
 [English](README.md) · [Changelog](CHANGELOG.md) · [Contribuir](CONTRIBUTING.md) · [Segurança](SECURITY.md) · [Arquitetura](docs/ARCHITECTURE.md) · [Docker](docs/DOCKER.md) · [Migração](docs/MIGRATION.md)
 
@@ -18,27 +18,48 @@ Tudo roda no seu PC (`http://127.0.0.1:18770`). Sem conta, sem API paga.
 | :---: | :---: |
 | ![Calendário semanal do Aiyori Hub](docs/screenshots/animes-calendar.png) | ![Modo Cinema do Aiyori Hub](docs/screenshots/cinema-movies.png) |
 
-| Cinema — Addons | Controle Remoto Mobile (`390×844`) |
+| Plugins Unificados | Controle Remoto Mobile (`390×844`) |
 | :---: | :---: |
-| ![Gerenciador de addons do Modo Cinema](docs/screenshots/cinema-addons.png) | ![Controle remoto mobile do Aiyori Hub](docs/screenshots/mobile-remote.png) |
+| ![Aba unificada de Plugins do Aiyori Hub](docs/screenshots/plugins.png) | ![Controle remoto mobile do Aiyori Hub](docs/screenshots/mobile-remote.png) |
 
-## Começar (Windows)
-1. Tenha o Python 3.12 instalado (ou baixe o instalador NSIS em [GitHub Releases](https://github.com/lecheyes/Aiyori-Hub/releases/latest)).
-2. Execute `1_Instalar.bat`: cria o `venv`, instala as dependências e baixa o **aria2c** para `bin\` (motor de download).
-   Use `1_Instalar.bat /sem-aria2` para pular; sem internet, o instalador só avisa e o Hub funciona assim mesmo.
-3. Execute `2_Iniciar_Hub.bat`: o Hub sobe silenciosamente na **Bandeja do Windows** (sem janela CMD) e abre o navegador em modo app (use `/navegador` para abrir numa aba comum).
-   Use `2_Iniciar_Hub_Debug.bat` se quiser console visível para diagnóstico, ou `venv\Scripts\python.exe tools\criar_atalho.py --desktop` para criar atalho nativo `.lnk`.
-   Na primeira vez, `data\downloads` vira a pasta da biblioteca e um onboarding guiado de 5 passos ajuda na configuração.
-4. (Opcional) Adicione uma chave **gratuita** de IA (**Gemini**, **Groq**, **OpenRouter `:free`** ou **xAI**) em
+## Começar
+
+### Instalador Desktop (recomendado)
+1. Baixe o instalador Tauri v2 mais recente para o seu sistema em [GitHub Releases](https://github.com/lecheyes/Aiyori-Hub/releases/latest) — Windows (NSIS), Linux (`.AppImage`/`.deb`) ou macOS (`.dmg`/`.app.tar.gz`) — e confira os checksums em `SHA256SUMS.txt`.
+2. Execute o instalador e abra o **Aiyori Hub** pelo menu do sistema ou pela bandeja.
+   Na primeira vez, `data\downloads` vira a pasta da biblioteca e um onboarding guiado ajuda na configuração.
+3. (Opcional) Adicione uma chave **gratuita** de IA (**Gemini**, **Groq**, **OpenRouter `:free`** ou **xAI**) em
    **Configurações → Motor de IA** para traduções sob demanda e explicações no contexto.
-5. (Opcional) Em **Configurações → Biblioteca & Rede**, adicione pastas de vídeos existentes ou configure provedores/addons.
-6. (Opcional) Para controle remoto via celular, catálogo Crunchyroll e sync SRS com o navegador, instale a extensão complementar: [lecheyes/aiyori-extension](https://github.com/lecheyes/aiyori-extension) (`v2.2.0`).
+4. (Opcional) Em **Configurações → Biblioteca & Rede**, adicione pastas de vídeos existentes ou gerencie fontes em **Plugins**.
+5. (Opcional) Para controle remoto via celular, catálogo Crunchyroll e sync SRS com o navegador, instale a extensão complementar: [lecheyes/aiyori-extension](https://github.com/lecheyes/aiyori-extension) (`v2.2.0`).
 
-## Principais Recursos (`v3.0.0`)
-- **App Desktop Nativo (Tauri v2) & Docker Headless:** builds multiplataforma para Windows (NSIS), Linux (`.AppImage`/`.deb`) e macOS (`.dmg`/`.app.tar.gz`) com sidecar Python empacotado (`--onedir`), splash com logo oficial offline, bandeja nativa, atualizador in-app com um clique (encerrando o sidecar com segurança via GitHub Releases), instalador one-click do `aria2c` e modo servidor headless via Docker (`Dockerfile` / `docker-compose.yml`).
+### Docker (Headless / NAS)
+Consulte [docs/DOCKER.md](docs/DOCKER.md) para mapeamento de volumes e acesso LAN:
+
+```powershell
+docker compose up -d
+```
+
+### Executar a partir do código-fonte
+Pré-requisitos: Python `3.12`, Node.js `20+` e (para desenvolvimento desktop) Rust estável com pré-requisitos do Tauri v2.
+
+```powershell
+python -m venv venv
+venv\Scripts\pip install -r requirements.txt
+venv\Scripts\python.exe -m hub.server
+```
+
+Para desenvolvimento do shell desktop Tauri v2:
+
+```powershell
+cd src-tauri && cargo tauri dev
+```
+
+## Principais Recursos (`v3.1.0`)
+- **App Desktop Nativo (Tauri v2) & Docker Headless:** builds multiplataforma para Windows (NSIS), Linux (`.AppImage`/`.deb`) e macOS (`.dmg`/`.app.tar.gz`) com sidecar Python empacotado (`--onedir`), splash com logo oficial offline, bandeja nativa, indicador sutil de atualização ao lado da logo, modal automático **"Novidades da versão"**, atualizador in-app com um clique (encerrando o sidecar com segurança via GitHub Releases), instalador one-click do `aria2c` e modo servidor headless via Docker (`Dockerfile` / `docker-compose.yml`).
 - **Sync AniList OAuth Bidirecional (opt-in):** atualização automática de progresso ao atingir `>= 85%` assistido, proteção contra downgrade em rewatch e fila offline com retry.
 - **Mediastream FFmpeg/HLS & fMP4 + Skip OP/ED & Fillers:** streaming sob demanda com legendas `.ass`/`.srt` separadas (sem burn-in, preservando Modo Estudo/Spoiler), Skip OP/ED local via AniSkip + capítulos MKV (`Shift+S`) e selos Filler/Recap via Jikan.
-- **Aba Plugins Unificada (`#/plugins` e `#/movies/plugins`):** gerenciamento centralizado de indexadores declarativos de Anime e addons Stremio.
+- **Aba Plugins Unificada (`#/plugins` e `#/movies/plugins`):** gerenciamento centralizado de indexadores declarativos de Anime e addons Stremio com **Editar JSON**, **Testar busca**, reordenação de prioridade (`↑`/`↓`) e modais interativos **Configurar**.
 - **Controle Remoto Mobile (`#/remote`) & Integração Web:** streaming WebRTC até `1080p`, Catálogo Crunchyroll (*Continuar*, *Minha Lista*, **Explorar** com *Populares*, *Novos*, *Simulcast*, gêneros e *Carregar mais*, *Busca*, *Temporadas/Episódios*), troca de idioma de áudio/legenda/IA em reprodução, **Skip Intro** com fallback `+1:30` via Bitmovin, Drawer de Controle da Extensão (`ext_state` sanitizado), Modo Estudo com Spoiler estritamente na pausa (`0px` layout shift) e **Sync SRS bidirecional** (`POST /api/srs/sync`).
 - **Busca com Autocomplete:** sugestões instantâneas isoladas por modo (Animes via AniList / Cinema via TMDB e addons), com proteção contra respostas fora de ordem (`AbortController`) e navegação por teclado.
 - **IA Local (Ollama / OpenAI-compatible):** suporte a modelos locais além dos planos gratuitos em nuvem.
@@ -83,7 +104,7 @@ Campos comuns: `id`, `name`, `driver`, `enabled`, `local`, `site_url`. Endereço
 Get-ChildItem web -Recurse -Filter *.js | ForEach-Object { node --check $_.FullName }
 node --test tests\test_web_sanity.mjs
 venv\Scripts\python.exe -W default tests\test_hub.py
-venv\Scripts\python.exe -W default -m pytest tests\test_remote.py tests\test_offline.py tests\test_audio.py tests\test_tray.py -q
+venv\Scripts\python.exe -W default -m pytest tests\test_plugins.py tests\test_mediastream.py tests\test_anilist_sync.py tests\test_skip_and_fillers.py tests\test_cross_platform_release.py tests\test_remote.py tests\test_local_ai.py tests\test_platform_os.py tests\test_diagnostics.py tests\test_offline.py tests\test_audio.py -q
 cargo test --manifest-path src-tauri\Cargo.toml
 ```
 Suítes 100% offline: AniList, TMDB, addons, LLM, feeds e aria2c são simulados; os vídeos de teste são gerados pelo `ffmpeg`.

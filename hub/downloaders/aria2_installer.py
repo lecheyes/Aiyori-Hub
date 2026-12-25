@@ -1,7 +1,7 @@
 """Instalador seguro em 1 clique do aria2c oficial (release win-64bit do GitHub).
 
-Reutilizado pelas rotas HTTP do Hub (incluindo o sidecar PyInstaller/Tauri) e pelo
-utilitário CLI ``tools/instalar_aria2.py``. Nada é executado: o .zip é lido e
+Reutilizado pelas rotas HTTP do Hub (incluindo o sidecar PyInstaller/Tauri).
+Nada é executado: o .zip é lido e
 validado em memória (anti-Zip-Slip, anti-zip-bomb, sem symlinks e checagem PE ``MZ``)
 antes da gravação atômica em ``paths.user_bin_dir()``.
 """

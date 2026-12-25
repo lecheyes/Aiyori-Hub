@@ -15,7 +15,7 @@ Restore through the same screen (`POST /api/backup/restore`). Machine-specific s
 - **Install manually.** Download the NSIS installer from [Releases](https://github.com/lecheyes/Aiyori-Hub/releases) and run it over the existing installation. This is the last upgrade that requires a manual installer.
 - User data in `%LocalAppData%\AiyoriHub\data` is preserved.
 - v2.1.0 introduces the in-app one-click updater and the `aria2c` installer in Settings.
-- Legacy `.bat` / `venv` hints were removed from the UI; source users keep using `1_Instalar.bat` / `2_Iniciar_Hub.bat`.
+- Legacy `.bat` / `venv` hints were removed from the UI; source users run `python -m hub.server` inside a `venv` (or `cd src-tauri && cargo tauri dev`).
 
 ## v2.1.x -> v2.2.x
 

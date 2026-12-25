@@ -20,10 +20,8 @@ venv\Scripts\pip install -r requirements.txt pytest
 venv\Scripts\python.exe -m hub.server        # serves http://127.0.0.1:18770
 
 # 2. Desktop shell (optional)
-.\dev_tauri.bat
+cd src-tauri && cargo tauri dev
 ```
-
-`1_Instalar.bat` / `2_Iniciar_Hub.bat` automate the same Python setup.
 
 ## Project Invariants
 
@@ -52,7 +50,7 @@ node --test tests/test_web_sanity.mjs
 
 # Python: focused suites, then the full CI set and the main hub suite
 venv\Scripts\python.exe -m pytest tests/test_remote.py tests/test_platform_os.py tests/test_diagnostics.py -q
-venv\Scripts\python.exe -m pytest tests/test_remote.py tests/test_local_ai.py tests/test_platform_os.py tests/test_diagnostics.py tests/test_offline.py tests/test_audio.py tests/test_tray.py -q
+venv\Scripts\python.exe -m pytest tests/test_cross_platform_release.py tests/test_remote.py tests/test_local_ai.py tests/test_platform_os.py tests/test_diagnostics.py tests/test_offline.py tests/test_audio.py -q
 venv\Scripts\python.exe tests/test_hub.py
 
 # Rust / Tauri shell (the sidecar resource dir must exist for the build script)
