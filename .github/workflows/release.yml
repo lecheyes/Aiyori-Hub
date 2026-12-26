@@ -7,10 +7,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-desktop:
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -76,10 +77,11 @@ jobs:
           pip install -r requirements.txt -r requirements-build.txt pytest
 
       - name: Run Python and Web regression tests
+        timeout-minutes: 10
         shell: bash
         run: |
           node --test tests/test_web_sanity.mjs
-          python -m pytest tests/test_cross_platform_release.py tests/test_platform_os.py tests/test_diagnostics.py tests/test_remote.py -q
+          python -m pytest tests/test_cross_platform_release.py tests/test_platform_os.py tests/test_diagnostics.py tests/test_remote.py -q -o faulthandler_timeout=120
 
       - name: Build Python sidecar (--onedir)
         shell: bash
@@ -153,6 +155,7 @@ jobs:
           if-no-files-found: error
 
   docker-verify:
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -163,6 +166,9 @@ jobs:
         run: docker build -t aiyori-hub:release .
 
   publish-release:
+    timeout-minutes: 15
+    permissions:
+      contents: write
     needs: [build-desktop, docker-verify]
     runs-on: ubuntu-latest
     steps:
@@ -196,6 +202,7 @@ jobs:
             --version "$version" \
             --tag "$tag"
           ls -la release-artifacts
+          [ -f release-artifacts/latest.json ] || echo "::warning::latest.json ausente: sem artefatos assinados, o auto-update nao vera esta versao."
 
       - name: Upload consolidated release artifacts
         uses: actions/upload-artifact@v4

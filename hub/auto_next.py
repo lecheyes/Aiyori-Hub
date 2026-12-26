@@ -13,7 +13,7 @@ import shutil
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from . import cinema_settings, scanner, stream_tags
+from . import scanner, stream_tags
 from .providers import media_matcher
 
 log = logging.getLogger("aiyori.auto_next")

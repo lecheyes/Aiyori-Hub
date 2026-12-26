@@ -8,6 +8,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 SCHEMA = """
@@ -230,10 +231,17 @@ def file_id(path: str | Path) -> str:
     return hashlib.sha1(norm.encode("utf-8")).hexdigest()[:20]
 
 
+# Cache AniList: o vencido ainda serve offline, por isso a validade é longa.
+ANILIST_CACHE_MAX_AGE = 90 * 86400
+ANILIST_CACHE_MAX_ENTRIES = 5000
+ANILIST_PRUNE_EVERY = 100  # gravações entre duas podas
+
+
 class Database:
     def __init__(self, path: str | Path):
         self.path = str(path)
         self._lock = threading.RLock()
+        self._tx_depth = 0
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
@@ -241,6 +249,8 @@ class Database:
             self._conn.executescript(SCHEMA)
             self._migrate()
             self._conn.commit()
+        self._cache_puts = 0
+        self._cache_prune()
 
     def _migrate(self) -> None:
         """ALTER TABLE idempotente: só acrescenta colunas que faltam; nenhum dado é apagado."""
@@ -327,8 +337,25 @@ class Database:
         with self._lock:
             cur = self._conn.execute(sql, args)
             rows = cur.fetchall()
-            self._conn.commit()
+            if not self._tx_depth:
+                self._conn.commit()
             return rows
+
+    @contextmanager
+    def _tx(self):
+        """Transação única: os `_exec` de dentro não commitam e um erro desfaz o lote inteiro."""
+        with self._lock:
+            self._tx_depth += 1
+            try:
+                yield
+                if self._tx_depth == 1:
+                    self._conn.commit()
+            except BaseException:
+                if self._tx_depth == 1:
+                    self._conn.rollback()
+                raise
+            finally:
+                self._tx_depth -= 1
 
     # ---- cache AniList -------------------------------------------------
     def cache_get(self, key: str, ttl: float | None = None):
@@ -340,8 +367,19 @@ class Database:
         return json.loads(rows[0]["data"])
 
     def cache_put(self, key: str, data) -> None:
-        self._exec("INSERT OR REPLACE INTO anilist_cache VALUES (?,?,?)",
-                   (key, json.dumps(data, ensure_ascii=False), time.time()))
+        with self._lock:
+            self._exec("INSERT OR REPLACE INTO anilist_cache VALUES (?,?,?)",
+                       (key, json.dumps(data, ensure_ascii=False), time.time()))
+            self._cache_puts += 1
+            if self._cache_puts >= ANILIST_PRUNE_EVERY:
+                self._cache_prune()
+
+    def _cache_prune(self) -> None:
+        with self._tx():
+            self._cache_puts = 0
+            self._exec("DELETE FROM anilist_cache WHERE fetched_at < ?", (time.time() - ANILIST_CACHE_MAX_AGE,))
+            self._exec("DELETE FROM anilist_cache WHERE key IN (SELECT key FROM anilist_cache "
+                       "ORDER BY fetched_at DESC, rowid DESC LIMIT -1 OFFSET ?)", (ANILIST_CACHE_MAX_ENTRIES,))
 
     # ---- addons Stremio -------------------------------------------------
     def stremio_seed(self, aid: str, url: str, manifest: dict) -> None:
@@ -755,7 +793,7 @@ class Database:
         now_sec = time.time()
         now_ms = int(round(now_sec * 1000.0))
         added = updated = deleted = 0
-        with self._lock:
+        with self._tx():
             rows = self._exec("SELECT * FROM vocab")
             by_sync: dict[str, dict] = {}
             id_by_sync: dict[str, str] = {}
@@ -910,29 +948,35 @@ class Database:
         t = time.localtime(now)
         today_ord = int(time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1)))
         midnight = float(today_ord)
-        rows = self._exec("SELECT card_id, rating, reviewed_at FROM study_review_log ORDER BY reviewed_at DESC")
+        log = self._exec("SELECT COUNT(*) AS total, SUM(rating IN ('good','easy')) AS hits, "
+                         "COUNT(DISTINCT CASE WHEN reviewed_at >= ? THEN card_id END) AS today "
+                         "FROM study_review_log", (midnight,))[0]
         total_cards = self._exec("SELECT COUNT(*) AS n FROM vocab WHERE deleted_at IS NULL")[0]["n"]
         mastered = self._exec("SELECT COUNT(*) AS n FROM vocab WHERE deleted_at IS NULL AND COALESCE(interval_days, 0) >= 14")[0]["n"]
-        if not rows:
+        if not log["total"]:
             return {"reviewed_today": self.vocab_reviewed_today(now), "streak_days": 0,
                     "accuracy_pct": None, "total_reviews": 0, "mastered": mastered, "total_cards": total_cards}
-        reviewed_today = len({r["card_id"] for r in rows if r["reviewed_at"] >= midnight})
-        hits = sum(1 for r in rows if r["rating"] in ("good", "easy"))
-        accuracy = round((hits * 100.0) / len(rows))
-        days: set[tuple[int, int, int]] = set()
-        for r in rows:
-            lt = time.localtime(r["reviewed_at"])
-            days.add((lt.tm_year, lt.tm_mon, lt.tm_mday))
+        accuracy = round((log["hits"] * 100.0) / log["total"])
         from datetime import date, timedelta
         cur = date(t.tm_year, t.tm_mon, t.tm_mday)
-        if (cur.year, cur.month, cur.day) not in days:
-            cur = cur - timedelta(days=1)
+        # Sequência: dias locais distintos, do mais recente para trás, até o primeiro buraco.
         streak = 0
-        while (cur.year, cur.month, cur.day) in days:
-            streak += 1
-            cur = cur - timedelta(days=1)
-        return {"reviewed_today": reviewed_today, "streak_days": streak, "accuracy_pct": accuracy,
-                "total_reviews": len(rows), "mastered": mastered, "total_cards": total_cards}
+        with self._lock:
+            days = self._conn.execute("SELECT DISTINCT date(reviewed_at, 'unixepoch', 'localtime') AS d "
+                                      "FROM study_review_log WHERE reviewed_at < ? ORDER BY d DESC",
+                                      (midnight + 2 * 86400,))
+            for row in days:
+                day = date.fromisoformat(row["d"])
+                if day > cur:
+                    continue
+                if streak == 0 and day == cur - timedelta(days=1):
+                    cur = day
+                if day != cur:
+                    break
+                streak += 1
+                cur -= timedelta(days=1)
+        return {"reviewed_today": log["today"], "streak_days": streak, "accuracy_pct": accuracy,
+                "total_reviews": log["total"], "mastered": mastered, "total_cards": total_cards}
 
     # ---- glossário por obra ----------------------------------------------
     @staticmethod
@@ -1120,9 +1164,6 @@ class Database:
     # ---- favoritos e notificações de lançamento ------------------------
     def fav_list(self) -> list[dict]:
         return [dict(r) for r in self._exec("SELECT * FROM favorites ORDER BY created_at DESC")]
-
-    def fav_ids(self) -> set[int]:
-        return {int(r["anilist_id"]) for r in self._exec("SELECT anilist_id FROM favorites")}
 
     def fav_add(self, anilist_id: int, title: str = "", cover: str = "", last_seen_ep: int = 0) -> dict:
         aid = int(anilist_id)
@@ -1513,10 +1554,12 @@ class Database:
     def plugin_upsert(self, rec: dict) -> dict:
         now = time.time()
         pid = str(rec["id"])
-        manifest = rec.get("manifest") if isinstance(rec.get("manifest"), dict) else {}
-        manifest_json = rec.get("manifest_json")
-        if not isinstance(manifest_json, str):
+        # `manifest` (dict) manda: quem faz {**linha, "manifest": novo} carrega junto o manifest_json antigo.
+        manifest = rec.get("manifest")
+        if isinstance(manifest, dict):
             manifest_json = json.dumps(manifest, ensure_ascii=False)
+        else:
+            manifest_json = str(rec.get("manifest_json") or "{}")
         installed_at = float(rec.get("installed_at") or now)
         updated_at = float(rec.get("updated_at") or now)
         self._exec(

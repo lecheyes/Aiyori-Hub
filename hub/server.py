@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import mimetypes
 import os
 import re
-import secrets
 import shutil
 import subprocess
-import sys
 import threading
 import time
 from collections import OrderedDict
@@ -27,7 +26,6 @@ from starlette.concurrency import run_in_threadpool
 
 from . import __version__, downloaders, httpclient, providers
 from .auto_next import AutoNextManager
-from .prewarm import Prewarm
 from . import anime_ids as idsmod
 from . import anime_routes
 from . import audio_rank
@@ -40,7 +38,7 @@ from . import plugin_routes
 from . import remote_routes
 from . import study_routes
 from . import stream_tags
-from .cinema_stream import CinemaStreams, UrlSrc
+from .cinema_stream import CinemaStreams
 from .plugins import PluginManager
 from .stremio import StremioClient, magnet_for
 from . import config as cfgmod
@@ -49,7 +47,6 @@ from . import external_player as extmod
 from . import fillers as fillermod
 from . import hls as hlsmod
 from . import offline as offmod
-from . import maintenance
 from . import media as mediamod
 from . import mediastream as mediastream_mod
 from . import network as netmod
@@ -59,7 +56,6 @@ from . import scanner
 from . import skip_times as skipmod
 from . import subtitles as submod
 from . import tts as ttsmod
-from .tts_voices import list_catalog as tts_catalog
 from .tts_voices import normalize_lang as tts_lang
 from .anilist import (
     DISCOVER_FORMATS,
@@ -86,7 +82,6 @@ from .providers.drivers import APIKEY_MARK, DRIVERS, TEMPLATES
 from .providers.registry import ProviderRegistry
 from .providers.registry import public as provider_public
 from .standalone_engine import (
-    BATCH,
     DEFAULT_LOCAL_AI_URL,
     LANG_NAMES,
     PROVIDERS,
@@ -102,6 +97,8 @@ from .tmdb import TMDBClient, TMDBError
 
 WEB_DIR = pathmod.web_dir()
 MAX_MATCH_GROUPS = 60
+LIBRARY_WATCH_SECS = 60.0       # intervalo do vigia por mtime
+BOOT_SCAN_DELAY = 2.0            # o scan do boot não disputa com a primeira tela
 SIDE_SUB_EXT = (".ass", ".ssa", ".srt", ".vtt")
 MAX_AT = 86400.0
 WINDOW_WAIT = 25.0
@@ -192,7 +189,9 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                anilist_sync_transport: httpx.AsyncBaseTransport | None = None,
                ffprobe_resolver=None,
                ffmpeg_resolver=None,
-               plugin_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+               plugin_transport: httpx.AsyncBaseTransport | None = None,
+               auto_scan: bool | None = None,
+               library_watch_secs: float = LIBRARY_WATCH_SECS) -> FastAPI:
     db = Database(cfgmod.data_dir() / "hub.db")
     update_cache: dict = {}
     cfgmod.ensure_default_library()      # pega-e-usa: data/downloads vira a pasta padrão na 1ª execução
@@ -212,6 +211,8 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
             exe = find_aria2()
             if not exe:
                 raise Aria2Error(INSTALL_HINT)
+            if proc and proc.rpc:              # processo anterior morreu: fecha o cliente RPC dele
+                await proc.rpc.aclose()
             proc = aria2_state["proc"] = Aria2Process(exe, cfgmod.data_dir() / "aria2")
             return await proc.start()
 
@@ -248,8 +249,12 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                 except (asyncio.CancelledError, Exception):  # noqa: BLE001
                     pass
             sync_flush_task = asyncio.create_task(_flush_startup())
+        # como o warm-up: ligado no app real, desligado quando os testes injetam transporte; nunca headless
+        watch_task: asyncio.Task | None = None
+        if (anilist_transport is None if auto_scan is None else auto_scan) and not platform_os.is_headless():
+            watch_task = asyncio.create_task(watch_library())
         yield
-        for bg_task in (warmup_task, sync_flush_task):
+        for bg_task in (watch_task, warmup_task, sync_flush_task):
             if bg_task and not bg_task.done():
                 bg_task.cancel()
                 try:
@@ -859,7 +864,8 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                       "sub_display": ("single", "dual"), "audio_pref": ("original", "dub"),
                       "video_mode": ("auto", "direct", "hls"),
                       "video_quality": ("source", "1080p", "720p", "480p")}
-    PLAYER_FLAGS = ("student_mode", "invert", "auto_play", "auto_next", "prewarm_next", "sub_blur_aux", "sub_off", "migrated")
+    PLAYER_FLAGS = ("student_mode", "invert", "auto_play", "auto_next", "prewarm_next", "sub_blur_aux", "sub_off", "migrated",
+                    "hide_episode_spoilers")
     ACCENTS = ("sapphire", "violet", "emerald", "rose", "amber")
     THEMES = ("aiyori", "dark", "light")
     UI_LANGUAGES = ("pt-BR", "en", "es", "ja")
@@ -1416,26 +1422,39 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         return {**out, "providers": len(provs)}
 
     # ---- Biblioteca -----------------------------------------------------------
-    @app.post("/api/library/scan")
-    async def scan():
-        if scan_lock.locked():
-            raise HTTPException(409, "varredura já em andamento")
-        async with scan_lock:
-            conf = cfgmod.load_config()
-            found = await run_in_threadpool(scanner.scan_paths, conf["library"]["paths"])
-            found = [p for p in found if not cinema_settings.is_cinema_path(p, conf)]
-            groups: dict[tuple, list[tuple[str, scanner.Release]]] = {}
-            keep = set()
-            for p in found:
-                rel = scanner.parse_path(p)
+    def index_library(conf: dict, auto: bool) -> tuple[int, dict, int]:
+        """Registra os vídeos das pastas e remove os sumidos. `auto` (sem ninguém olhando) é conservador:
+        pula downloads em andamento e não remove nada se alguma pasta estiver indisponível."""
+        paths = conf["library"]["paths"]
+        found = [p for p in scanner.scan_paths(paths) if not cinema_settings.is_cinema_path(p, conf)]
+        groups: dict[tuple, list[tuple[str, scanner.Release]]] = {}
+        keep: set[str] = set()
+        total = 0
+        for p in found:
+            if auto and scanner.is_incomplete(p):
+                keep.add(file_id(p))
+                continue
+            rel = scanner.parse_path(p)
+            try:
                 fid = db.file_upsert(p, {"title": rel.title, "episode": rel.episode, "season": rel.season,
                                          "group": rel.group, "resolution": rel.resolution})
-                keep.add(fid)
-                f = db.file_get(fid)
-                if not f["locked"] and not f["media_id"]:
-                    groups.setdefault((scanner.normalize_title(rel.title), rel.season), []).append((fid, rel))
-            keep |= {f["id"] for f in db.files_all() if cinema_settings.is_cinema_path(f["path"], conf)}
-            removed = db.files_prune(keep)
+            except OSError:                  # sumiu entre a listagem e a leitura
+                continue
+            keep.add(fid)
+            total += 1
+            f = db.file_get(fid)
+            if not f["locked"] and not f["media_id"]:
+                groups.setdefault((scanner.normalize_title(rel.title), rel.season), []).append((fid, rel))
+        if auto and not all(Path(r).expanduser().is_dir() for r in paths):
+            return total, groups, 0          # HD externo/rede fora do ar não apaga a biblioteca
+        keep |= {f["id"] for f in db.files_all() if cinema_settings.is_cinema_path(f["path"], conf)}
+        return total, groups, db.files_prune(keep)
+
+    async def run_library_scan(auto: bool = False) -> dict:
+        """Uma varredura completa; quem chama já viu `scan_lock` livre (ou aceita esperar)."""
+        async with scan_lock:
+            conf = cfgmod.load_config()
+            total, groups, removed = await run_in_threadpool(index_library, conf, auto)
             offline, matched = False, 0
             for (_, _), items in list(groups.items())[:MAX_MATCH_GROUPS]:
                 rel = items[0][1]
@@ -1451,11 +1470,41 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                     for fid, _ in items:
                         db.set_match(fid, int(m["id"]), locked=False, score=round(score, 3))
                         matched += 1
-            total = len(found)
             unmatched = sum(1 for f in db.files_all()
                             if not f["media_id"] and not cinema_settings.is_cinema_path(f["path"], conf))
             return {"files": total, "matched_now": matched, "unmatched": unmatched,
                     "removed": removed, "offline": offline}
+
+    def library_videos(paths: list[str]) -> tuple:
+        return tuple(p for p in scanner.scan_paths(paths) if not scanner.is_incomplete(p))
+
+    async def watch_library() -> None:
+        """Scan no boot e, depois, só quando o conjunto de vídeos muda (mtime das pastas como filtro barato)."""
+        seen_sig: tuple | None = None
+        seen_videos: tuple | None = None
+        while True:
+            await asyncio.sleep(min(library_watch_secs, BOOT_SCAN_DELAY) if seen_sig is None else library_watch_secs)
+            try:
+                paths = cfgmod.load_config()["library"]["paths"]
+                sig = (tuple(paths), await asyncio.to_thread(scanner.dir_signature, paths))
+                if sig == seen_sig:
+                    continue
+                videos = (tuple(paths), await asyncio.to_thread(library_videos, paths))
+                if videos != seen_videos:
+                    if scan_lock.locked():       # varredura manual em curso: tenta no próximo ciclo
+                        continue
+                    await run_library_scan(auto=True)
+                seen_sig, seen_videos = sig, videos
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 — uma falha não pode matar o vigia
+                logging.getLogger("aiyori.library").warning("varredura automática falhou", exc_info=True)
+
+    @app.post("/api/library/scan")
+    async def scan():
+        if scan_lock.locked():
+            raise HTTPException(409, "varredura já em andamento")
+        return await run_library_scan()
 
     @app.get("/api/library")
     async def library():
@@ -1887,6 +1936,9 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
                 "release": _release_summary(best), "audio_fallback": audio_fallback}
 
     # ---- Fase 3: downloads (aria2c) + pipeline pós-download ---------------------------
+    def download_keep_dirs(cfg: dict) -> list[Path]:
+        return [download_root(cfg), *(Path(p) for p in cfg["library"]["paths"])]
+
     def download_root(cfg: dict) -> Path:
         folder = (cfg.get("downloads") or {}).get("dir") or ""
         if folder:
@@ -2029,7 +2081,8 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
         return provmatcher.ActiveWork(m).judge if m else None
 
     manager = DownloadManager(db, aria2, finish_download, resolver=resolve_download, judge_for=judge_for,
-                              alive=None if aria2_rpc is not None else aria2_alive)
+                              alive=None if aria2_rpc is not None else aria2_alive,
+                              keep_dirs=lambda: download_keep_dirs(cfgmod.load_config()))
     app.state.downloads = manager
 
     def dl_view(r: dict) -> dict:
@@ -2054,8 +2107,9 @@ def create_app(anilist_transport: httpx.AsyncBaseTransport | None = None,
 
     @app.get("/api/downloads")
     async def downloads_list():
-        manager.ensure_loop()
-        return {"items": [dl_view(r) for r in manager.items()], "active": manager.active_count(),
+        rows = manager.items()
+        manager.ensure_loop(rows)
+        return {"items": [dl_view(r) for r in rows], "active": manager.active_count(rows),
                 "aria2": aria2_status()}
 
     def to_int(v) -> int | None:

@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -37,6 +38,56 @@ def _register_file(data_dir: Path, file_path: Path) -> str:
         )
     finally:
         db.close()
+
+
+class MediastreamLimitsTests(unittest.TestCase):
+    def _manager(self, tmp: str, **kw):
+        src = Path(tmp) / "ep.mkv"
+        src.write_bytes(b"x")
+        mgr = msmod.MediastreamManager(Path(tmp) / "ms", ffmpeg_resolver=lambda: "ffmpeg",
+                                       ffprobe_resolver=lambda: "ffprobe", **kw)
+        start = lambda ep: mgr.start_session(ep * 20, src, duration=20.0, video_codec="h264",
+                                             pix_fmt="yuv420p", audio_codec="flac")
+        return mgr, start
+
+    def test_disk_cap_evicts_only_idle_sessions_oldest_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr, start = self._manager(tmp, max_sessions=5, max_disk_bytes=2500)
+            old, newer, active = start("a"), start("b"), start("c")
+            for s in (old, newer, active):
+                (s.dir / "seg0.ts").write_bytes(b"0" * 1000)
+            old.last_access = time.monotonic() - 200.0
+            newer.last_access = time.monotonic() - 100.0
+            mgr._enforce_disk_cap()
+            self.assertEqual(set(mgr.sessions), {newer.sid, active.sid})
+
+            # acima do teto só com sessão em uso: nada é encerrado
+            (active.dir / "seg1.ts").write_bytes(b"0" * 5000)
+            newer.last_access = time.monotonic()
+            mgr._enforce_disk_cap()
+            self.assertEqual(set(mgr.sessions), {newer.sid, active.sid})
+            mgr.close()
+
+    def test_simultaneous_starts_respect_session_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr, start = self._manager(tmp, max_sessions=1)
+            real_token = msmod.secrets.token_hex
+            barrier = threading.Barrier(2)
+
+            def slow_reap(*a, **k):
+                barrier.wait(5)  # as duas partidas chegam juntas à seção de admissão
+                return 0
+
+            mgr.reap_idle = slow_reap
+            threads = [threading.Thread(target=start, args=(ep,)) for ep in "ab"]
+            # alarga a janela entre escolher o que encerrar e registrar a sessão nova
+            with mock.patch.object(msmod.secrets, "token_hex", lambda n: (time.sleep(0.2), real_token(n))[1]):
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(10)
+            self.assertEqual(len(mgr.sessions), 1)
+            mgr.close()
 
 
 class MediastreamUnitTests(unittest.TestCase):
@@ -257,7 +308,8 @@ Dialogue: 0,0:00:00.50,0:00:02.50,Default,,0,0,0,,{\\an8\\i1\\b1\\c&H0000FF&}<sc
             try:
                 msmod.clear_probe_cache()
                 fid = _register_file(data_dir, mkv)
-                app = create_app()
+                # sem auto_scan: a varredura do boot (BOOT_SCAN_DELAY) apaga do banco o MKV, que está fora da biblioteca
+                app = create_app(auto_scan=False)
                 with TestClient(app) as client:
                     info_r = client.get(f"/api/episodes/{fid}/stream-info")
                     self.assertEqual(info_r.status_code, 200)

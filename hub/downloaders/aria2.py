@@ -5,7 +5,6 @@ import asyncio
 import contextlib
 import os
 import secrets
-import shutil
 import socket
 import subprocess
 import uuid
@@ -16,7 +15,6 @@ import httpx
 from .. import config as cfgmod, platform_os
 
 NO_WINDOW = platform_os.subprocess_kwargs().get("creationflags", 0)
-MISSING_CODE = "aria2_missing"
 INSTALL_HINT = "aria2c is not installed. Install it from Downloads or Settings."
 
 

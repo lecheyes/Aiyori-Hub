@@ -24,6 +24,12 @@ Restore through the same screen (`POST /api/backup/restore`). Machine-specific s
 - **Extension compatibility:** update the companion extension to `v2.2.0` ([lecheyes/aiyori-extension](https://github.com/lecheyes/aiyori-extension)). Mobile Remote features such as audio version switching, source track selection, target language switching and Skip Intro depend on it.
 - After upgrading, installed PWAs (`#/remote`) refresh automatically because `SW_VERSION` changes; reload the page once if the old UI persists.
 
+## v3.x -> v4.0.0
+
+- The legacy `.bat` launchers and the Python tray app were removed. Run the desktop app, Docker, or `python -m hub.server` from source.
+- No data migration is required; `data/` and `config.json` are kept as they are.
+- Update the companion extension to `v2.3.0` to use the Remote Control protocol v2.
+
 ## v2.2.x -> v3.0.0
 
 ### Breaking changes

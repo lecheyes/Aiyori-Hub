@@ -5,8 +5,12 @@ on:
     branches: ["main", "master"]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -57,18 +61,22 @@ jobs:
           '
 
       - name: Frontend sanity tests
+        timeout-minutes: 5
         shell: bash
         run: node --test tests/test_web_sanity.mjs
 
       - name: Targeted pytest suites
+        timeout-minutes: 10
         shell: bash
-        run: python -m pytest tests/test_cross_platform_release.py tests/test_remote.py tests/test_local_ai.py tests/test_platform_os.py tests/test_diagnostics.py tests/test_offline.py tests/test_audio.py -q
+        run: python -m pytest tests/test_cross_platform_release.py tests/test_remote.py tests/test_local_ai.py tests/test_platform_os.py tests/test_diagnostics.py tests/test_offline.py tests/test_audio.py tests/test_plugins.py tests/test_mediastream.py tests/test_anilist_sync.py tests/test_skip_and_fillers.py tests/test_hardening.py -q -o faulthandler_timeout=120
 
       - name: Main hub test suite
+        timeout-minutes: 15
         shell: bash
         run: python -W default tests/test_hub.py
 
   tauri-rust:
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -116,6 +124,7 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml
 
   docker-build:
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

@@ -6,7 +6,6 @@ import json
 import logging
 import math
 import re
-import shutil
 import subprocess
 import time
 from pathlib import Path

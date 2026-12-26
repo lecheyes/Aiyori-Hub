@@ -5,9 +5,11 @@ import asyncio
 import json
 from pathlib import Path
 
+import anyio
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from starlette.testclient import WebSocketTestSession
 from starlette.websockets import WebSocketDisconnect
 
 from hub import config as cfgmod
@@ -202,8 +204,9 @@ def test_broker_state_cache_broadcast_command_notice_and_disconnect(remote_env) 
                     assert cmd["controllerId"]
                     assert {k: v for k, v in cmd.items() if k != "controllerId"} == {"type": "command", "seq": 4, "action": "seek", "value": 120.0}
 
-                    # Ação inválida é ignorada
+                    # Ação inválida volta como erro só para quem enviou
                     ctl1.send_json({"type": "command", "seq": 5, "action": "rm_rf", "value": None})
+                    assert ctl1.receive_json() == {"type": "notice", "code": "invalid_command", "message": "", "seq": 5}
 
                     # Notice é repassado a todos os controladores
                     prod.send_json({"type": "notice", "code": "autoplay_blocked", "message": "Click to play"})
@@ -238,6 +241,42 @@ def test_broker_state_cache_broadcast_command_notice_and_disconnect(remote_env) 
 
     # Após encerrar lifespan, broker está totalmente limpo
     assert app.state.remote_broker.stats() == {"producer": False, "controllers": 0, "has_state": False}
+
+
+def _receive_within(ws: WebSocketTestSession, seconds: float = 5.0) -> dict:
+    """`receive_json` com prazo: falha em vez de travar a suíte."""
+    async def _get() -> dict:
+        with anyio.fail_after(seconds):
+            return await ws._send_rx.receive()
+    return json.loads(ws.portal.call(_get)["text"])
+
+
+def test_disconnect_notifications_survive_handler_cancellation(remote_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regressão do travamento intermitente (job do CI parado por 6 h).
+
+    Ao sair do contexto, o TestClient manda `disconnect` e cancela o handler em seguida. Se o
+    cancelamento vence, o `finally` do endpoint não pode perder `rtc_leave`/`producer_disconnected`.
+    Sem o `disconnect`, o cancelamento sempre vence e o caso fica determinístico.
+    """
+    app, _ = remote_env
+    origin = {"origin": "chrome-extension://abcdef"}
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/remote?role=producer", headers=origin) as prod:
+            with monkeypatch.context() as m:
+                m.setattr(WebSocketTestSession, "close", lambda *_a, **_k: None)
+                with client.websocket_connect("/ws/remote?role=controller") as ctl:
+                    cid = ctl.receive_json()["controllerId"]
+            assert _receive_within(prod) == {"type": "rtc_leave", "controllerId": cid}
+
+        with client.websocket_connect("/ws/remote?role=controller") as watch:
+            assert watch.receive_json()["type"] == "welcome"
+            assert watch.receive_json()["code"] == "producer_offline"
+            with monkeypatch.context() as m:
+                m.setattr(WebSocketTestSession, "close", lambda *_a, **_k: None)
+                with client.websocket_connect("/ws/remote?role=producer", headers=origin):
+                    pass
+            assert _receive_within(watch)["code"] == "producer_disconnected"
+            assert app.state.remote_broker.stats() == {"producer": False, "controllers": 1, "has_state": False}
 
 
 def test_broker_close_idempotent(remote_env) -> None:
@@ -869,8 +908,9 @@ def test_cr_rpc_isolation_spoofing_limits_and_open_episode(remote_env) -> None:
                     cid2 = ctl2.receive_json()["controllerId"]
                     assert cid1 != cid2
 
-                    # op inválido é descartado
+                    # op inválido volta como erro
                     ctl1.send_json({"type": "cr_request", "reqId": "r-bad", "op": "evil_op", "params": {}})
+                    assert ctl1.receive_json()["error"] == "invalid_request"
                     # anti-spoofing: ctl1 manda controllerId falso, broker sobrescreve com cid1
                     ctl1.send_json({
                         "type": "cr_request",
@@ -1285,6 +1325,7 @@ def test_remote_controller_id_and_language_allowlists(remote_env) -> None:
                     "action": "switch_audio_version",
                     "value": {"url": "https://evil.example/watch/GE111PTBR", "guid": "GE111PTBR"},
                 })
+                assert ctl.receive_json()["seq"] == 2
                 ctl.send_json({
                     "type": "command",
                     "seq": 3,
@@ -1302,6 +1343,7 @@ def test_remote_controller_id_and_language_allowlists(remote_env) -> None:
 
                 # 3. set_target_lang aceita allowlist e descarta idioma inválido
                 ctl.send_json({"type": "command", "seq": 4, "action": "set_target_lang", "value": {"targetLang": "xx-ZZ"}})
+                assert ctl.receive_json()["seq"] == 4
                 ctl.send_json({"type": "command", "seq": 5, "action": "set_target_lang", "value": {"targetLang": "ja"}})
                 tl = prod.receive_json()
                 assert tl["action"] == "set_target_lang"
@@ -1309,6 +1351,7 @@ def test_remote_controller_id_and_language_allowlists(remote_env) -> None:
 
                 # 4. cr_request episode_versions sanitiza params
                 ctl.send_json({"type": "cr_request", "reqId": "r1", "op": "episode_versions", "params": {"episodeId": "bad!"}})
+                assert ctl.receive_json()["error"] == "invalid_request"
                 ctl.send_json({"type": "cr_request", "reqId": "r2", "op": "episode_versions", "params": {"episodeId": "GE111JAJP", "locale": "pt-BR"}})
                 cr = prod.receive_json()
                 assert cr["type"] == "cr_request"
@@ -1321,6 +1364,7 @@ def test_remote_controller_id_and_language_allowlists(remote_env) -> None:
                 ext_st = ctl.receive_json()
                 assert ext_st["type"] == "ext_state"
                 assert ext_st["targetLang"] == "en"
+                assert ctl.receive_json()["type"] == "producer_capabilities"
 
                 # 6. cues_sync full vazio sem forceClear no mesmo episódio NÃO limpa snapshot
                 prod.send_json({
@@ -1351,3 +1395,156 @@ def test_remote_controller_id_and_language_allowlists(remote_env) -> None:
                 assert c2["version"] == 3 and c2["cues"] == [] and c2.get("forceClear") is True
 
 
+
+
+def test_invalid_command_and_cr_request_get_structured_error(remote_env) -> None:
+    app, _ = remote_env
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/remote?role=producer",
+                                      headers={"origin": "chrome-extension://abcdef"}) as prod:
+            with client.websocket_connect("/ws/remote?role=controller") as ctl:
+                cid = ctl.receive_json()["controllerId"]
+
+                ctl.send_json({"type": "command", "seq": 7, "action": "rm_rf", "value": None})
+                assert _receive_within(ctl) == {
+                    "type": "notice", "code": "invalid_command", "message": "", "seq": 7}
+
+                ctl.send_json({"type": "cr_request", "reqId": "r1", "op": "nope", "params": {}})
+                assert _receive_within(ctl) == {
+                    "type": "cr_response", "controllerId": cid, "reqId": "r1", "ok": False,
+                    "data": {}, "error": "invalid_request"}
+
+                # sem reqId utilizável não há como casar a resposta: vira aviso
+                ctl.send_json({"type": "cr_request", "op": "search"})
+                assert _receive_within(ctl) == {
+                    "type": "notice", "code": "invalid_command", "message": ""}
+
+                # nada disso chegou ao produtor
+                ctl.send_json({"type": "command", "seq": 8, "action": "play", "value": None})
+                assert prod.receive_json()["seq"] == 8
+
+
+# ---------- Protocolo v2: hello/capabilities e broadcast concorrente ----------
+def test_protocol_v2_hello_ack_sanitization_and_controller_info(remote_env) -> None:
+    from hub import __version__
+
+    app, _ = remote_env
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/remote?role=producer") as prod:
+            with client.websocket_connect("/ws/remote?role=controller") as ctl:
+                welcome = ctl.receive_json()
+                assert welcome["producer"]["protocol"] == 1
+                assert welcome["producer"]["has_key"] is None
+
+                prod.send_json({
+                    "type": "hello",
+                    "protocol": 2,
+                    "client": "aiyori-extension",
+                    "version": "2.3.0",
+                    "apiKey": "AIzaSyLEAKED1234567890",
+                    "capabilities": {
+                        "actions": ["play", "evil", 7, "play", "x" * 100000],
+                        "providers": ["groq", "evil_provider", {"a": 1}],
+                        "target_langs": ["en", "xx"],
+                        "features": ["rtc", "root_shell"],
+                        "secret": "gsk_LEAKEDGROQKEY123456",
+                    },
+                })
+                assert _receive_within(prod) == {
+                    "type": "hello_ack", "protocol": 2, "hub_version": __version__, "features": [],
+                }
+                info = {
+                    "protocol": 2,
+                    "client": "aiyori-extension",
+                    "version": "2.3.0",
+                    "capabilities": {
+                        "actions": ["play"], "providers": ["groq"],
+                        "target_langs": ["en"], "features": ["rtc"],
+                    },
+                    "has_key": None,
+                }
+                assert _receive_within(ctl) == {"type": "producer_capabilities", **info}
+
+                prod.send_json({"type": "ext_state", "provider": "groq", "providers": [
+                    {"id": "groq", "configured": False}]})
+                assert _receive_within(ctl)["type"] == "ext_state"
+                assert _receive_within(ctl) == {"type": "producer_capabilities", **info, "has_key": False}
+
+                with client.websocket_connect("/ws/remote?role=controller") as late:
+                    assert late.receive_json()["producer"] == {**info, "has_key": False}
+
+        # Produtor reconectado não herda capacidades do anterior
+        with client.websocket_connect("/ws/remote?role=producer"):
+            with client.websocket_connect("/ws/remote?role=controller") as ctl2:
+                assert ctl2.receive_json()["producer"]["protocol"] == 1
+
+
+def test_protocol_legacy_producer_defaults_and_malformed_hello(remote_env) -> None:
+    from hub import remote_routes as rr
+
+    app, _ = remote_env
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/remote?role=controller") as early:
+            assert early.receive_json()["producer"] is None
+        with client.websocket_connect("/ws/remote?role=producer") as prod:
+            with client.websocket_connect("/ws/remote?role=controller") as ctl:
+                producer = ctl.receive_json()["producer"]
+                assert producer["protocol"] == 1
+                assert producer["capabilities"]["actions"] == sorted(rr.ALLOWED_ACTIONS)
+                assert producer["capabilities"]["providers"] == sorted(rr.ALLOWED_EXT_PROVIDERS)
+                assert producer["capabilities"]["target_langs"] == sorted(rr.ALLOWED_TARGET_LANGS)
+
+                prod.send_json({"type": "ext_state", "provider": "offline"})
+                assert _receive_within(ctl)["type"] == "ext_state"
+                got = _receive_within(ctl)
+                assert got["protocol"] == 1 and got["has_key"] is True
+
+            assert _receive_within(prod)["type"] == "rtc_leave"
+            # hello inválido é ignorado: sem ack, continua protocolo 1
+            for bad in ({"protocol": "2"}, {"protocol": True}, {"protocol": 1}, {}):
+                prod.send_json({"type": "hello", **bad})
+            prod.send_json({"type": "ping"})
+            assert _receive_within(prod)["type"] == "pong"
+
+            # capabilities malformadas caem no conjunto padrão
+            prod.send_json({"type": "hello", "protocol": 99, "client": "x" * 500,
+                            "version": "<script>", "capabilities": "tudo"})
+            assert _receive_within(prod)["protocol"] == 2
+            with client.websocket_connect("/ws/remote?role=controller") as ctl3:
+                producer = ctl3.receive_json()["producer"]
+                assert producer["protocol"] == 2
+                assert producer["client"] == "" and producer["version"] == ""
+                assert producer["capabilities"]["actions"] == sorted(rr.ALLOWED_ACTIONS)
+
+
+def test_broadcast_is_concurrent_and_drops_stuck_controller(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hub import remote_routes as rr
+
+    monkeypatch.setattr(rr, "SEND_TIMEOUT_S", 0.3)
+
+    class Fake:
+        def __init__(self, stuck: bool = False) -> None:
+            self.stuck, self.got, self.closed = stuck, [], False
+
+        async def send_json(self, payload: dict) -> None:
+            if self.stuck and payload["type"] != "welcome" and payload.get("code") != "producer_offline":
+                await asyncio.sleep(60)
+            self.got.append(payload)
+
+        async def close(self, code: int = 1000, reason: str = "") -> None:
+            self.closed = True
+
+    async def run() -> None:
+        broker = rr.RemoteBroker()
+        stuck, fast = Fake(stuck=True), Fake()
+        await broker.attach_controller(stuck)
+        await broker.attach_controller(fast)
+        task = asyncio.create_task(broker.broadcast_controllers({"type": "state_sync"}))
+        await asyncio.sleep(0.05)
+        assert fast.got[-1] == {"type": "state_sync"}
+        assert not task.done()
+        await asyncio.wait_for(task, 2.0)
+        assert stuck.closed and not fast.closed
+        assert broker.stats()["controllers"] == 1
+
+    asyncio.run(run())

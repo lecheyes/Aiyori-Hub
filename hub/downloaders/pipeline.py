@@ -10,7 +10,7 @@ import base64
 import logging
 import re
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Iterable
 
 from ..scanner import VIDEO_EXT, parse_release
 from .aria2 import Aria2Error, Aria2RPC, Aria2Unreachable
@@ -105,8 +105,10 @@ class DownloadManager:
     def __init__(self, db, rpc: RpcProvider, finisher: Finisher, interval: float = 1.0,
                  resolver: Resolver | None = None, alive: Callable[[], bool] | None = None,
                  on_complete: Callable[[dict], Awaitable[None] | None] | None = None,
-                 judge_for: Callable[[int | None], Callable[[str], object] | None] | None = None):
+                 judge_for: Callable[[int | None], Callable[[str], object] | None] | None = None,
+                 keep_dirs: Callable[[], Iterable[Path]] | None = None):
         self.db = db
+        self.keep_dirs = keep_dirs    # raízes de download/biblioteca: nunca apagadas, só subpastas vazias delas
         self.judge_for = judge_for
         self.alive = alive            # None = sem processo próprio (testes/RPC externo)
         self.on_complete = on_complete
@@ -131,11 +133,13 @@ class DownloadManager:
     def items(self) -> list[dict]:
         return self.db.dl_list()
 
-    def active_count(self) -> int:
-        return sum(1 for r in self.db.dl_list() if r["status"] in (*ACTIVE, "paused", "choose"))
+    def active_count(self, rows: list[dict] | None = None) -> int:
+        rows = self.db.dl_list() if rows is None else rows
+        return sum(1 for r in rows if r["status"] in (*ACTIVE, "paused", "choose"))
 
-    def _has_active(self) -> bool:
-        return any(r["status"] in ACTIVE for r in self.db.dl_list())
+    def _has_active(self, rows: list[dict] | None = None) -> bool:
+        rows = self.db.dl_list() if rows is None else rows
+        return any(r["status"] in ACTIVE for r in rows)
 
     # ---- ações -------------------------------------------------------------------
     async def add(self, uri: str, *, title: str, anilist_id: int | None, episode: int | None,
@@ -211,6 +215,9 @@ class DownloadManager:
         extra_opts = self._options.get(dl_id) or {}
         options = {**extra_opts, "dir": str(dest_dir), "check-integrity": "true"}
         async with self._lock:   # o monitor não pode ver o GID pausado antes da seleção dos arquivos
+            current = self.db.dl_get(dl_id)
+            if current["status"] != "metadata":   # cancelado enquanto esperava o lock
+                return current
             if kind == "torrent":
                 gid = await rpc.call("aria2.addTorrent", base64.b64encode(payload).decode(), [],
                                      {**options, "pause": "true"})
@@ -307,6 +314,13 @@ class DownloadManager:
         return True
 
     async def cancel(self, dl_id: str) -> dict:
+        # mesmo lock do monitor: sem ele, um refresh em andamento vê o GID removido e grava "interrompido"
+        async with self._lock:
+            row = await self._cancel_locked(dl_id)
+        self._prune_dest(row)
+        return row
+
+    async def _cancel_locked(self, dl_id: str) -> dict:
         row = self._row(dl_id)
         if row["status"] in ("ready", "downloaded", "canceled"):
             return row
@@ -343,6 +357,20 @@ class DownloadManager:
                 pass
             self._discard_partial(row, partial)
         return self.db.dl_update(dl_id, status="canceled", speed_bps=0, eta_seconds=None)
+
+    def _prune_dest(self, row: dict) -> None:
+        """Remove a pasta de destino de um download cancelado se ficou vazia e é subpasta de uma raiz."""
+        base = row.get("dest_dir")
+        if not base or row["status"] != "canceled" or not self.keep_dirs:
+            return
+        try:
+            target = Path(base).resolve()
+            roots = [Path(r).resolve() for r in self.keep_dirs()]
+            if target in roots or not any(r in target.parents for r in roots):
+                return
+            target.rmdir()      # só apaga pasta vazia
+        except OSError:
+            return
 
     @staticmethod
     def _discard_partial(row: dict, paths: list[str]) -> None:
@@ -390,10 +418,10 @@ class DownloadManager:
         return row
 
     # ---- monitoramento -----------------------------------------------------------
-    def ensure_loop(self) -> None:
+    def ensure_loop(self, rows: list[dict] | None = None) -> None:
         if self._task and not self._task.done():
             return
-        if self._has_active():
+        if self._has_active(rows):
             self._task = asyncio.get_running_loop().create_task(self._run())
 
     async def _run(self) -> None:
@@ -532,17 +560,6 @@ class DownloadManager:
                     await res
             except Exception:  # noqa: BLE001 — callback pós-conclusão nunca derruba a fila
                 log.warning("callback on_complete falhou", exc_info=True)
-
-    async def wait_idle(self, timeout: float = 30.0) -> None:
-        """Para os testes: espera o laço e o pós-processamento terminarem."""
-        loop = asyncio.get_running_loop()
-        end = loop.time() + timeout
-        while loop.time() < end:
-            busy = (self._task and not self._task.done()) or self._post
-            if not busy:
-                return
-            await asyncio.sleep(0.05)
-        raise TimeoutError("downloads não terminaram")
 
     async def close(self) -> None:
         for t in [self._task, *self._post]:

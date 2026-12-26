@@ -41,6 +41,52 @@ fn collect_search_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Página local empacotada: é ela que sabe mostrar erro quando o Hub não responde.
+fn splash_url(current: Option<Url>) -> Option<Url> {
+    current
+        .filter(|u| u.scheme() == "tauri" || u.host_str() == Some("tauri.localhost"))
+        .or_else(|| {
+            Url::parse(if cfg!(windows) {
+                "http://tauri.localhost/index.html"
+            } else {
+                "tauri://localhost/index.html"
+            })
+            .ok()
+        })
+}
+
+/// Depois do reinício: recarrega na mesma origem (mantém a rota) ou vai para a porta nova.
+fn reopen_hub(app: &AppHandle, port: u16) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    if win.url().ok().and_then(|u| u.port()) == Some(port) {
+        let _ = win.eval("location.reload()");
+    } else if let Ok(url) = Url::parse(&sidecar::local_hub_url(port)) {
+        let _ = win.navigate(url);
+    }
+}
+
+fn show_crash(app: &AppHandle, splash: Option<Url>, title: &str, detail: &str) {
+    let (Some(win), Ok(title_js), Ok(detail_js)) = (
+        app.get_webview_window("main"),
+        serde_json::to_string(title),
+        serde_json::to_string(detail),
+    ) else {
+        return;
+    };
+    if let Some(url) = splash {
+        let _ = win.navigate(url);
+    }
+    tray::focus_main_window(app);
+    let script = format!("window.__aiyoriShowError && window.__aiyoriShowError({title_js}, {detail_js});");
+    // a página ainda está carregando; repetir é inofensivo
+    for _ in 0..15 {
+        thread::sleep(Duration::from_millis(200));
+        let _ = win.eval(&script);
+    }
+}
+
 fn smoke_exit_secs() -> Option<u64> {
     std::env::var("AIYORI_SMOKE_EXIT_SECS")
         .ok()
@@ -165,17 +211,24 @@ pub fn run() {
                     );
 
                     let start_result = match cmd_result {
-                        Ok(cmd) => bg_sidecar.start(&cmd, &bg_config, std::process::id()),
+                        Ok(cmd) => bg_sidecar
+                            .start(&cmd, &bg_config, std::process::id())
+                            .map(|ready| (cmd, ready)),
                         Err(err) => Err(err),
                     };
 
                     match start_result {
-                        Ok(ready) => {
+                        Ok((cmd, ready)) => {
                             eprintln!(
                                 "AIYORI_DESKTOP_READY port={} version={}",
                                 ready.port, ready.version
                             );
                             let target_url = sidecar::local_hub_url(ready.port);
+                            let splash = splash_url(
+                                app_handle
+                                    .get_webview_window("main")
+                                    .and_then(|w| w.url().ok()),
+                            );
                             if let (Some(win), Ok(parsed)) = (
                                 app_handle.get_webview_window("main"),
                                 Url::parse(&target_url),
@@ -188,6 +241,23 @@ pub fn run() {
                                 thread::sleep(Duration::from_secs(secs));
                                 bg_quit(&app_handle);
                             }
+
+                            // esta thread passa a ser a vigia; retorna quando o app fecha ou atualiza
+                            bg_sidecar.supervise(
+                                &cmd,
+                                &bg_config,
+                                std::process::id(),
+                                Duration::from_secs(1),
+                                |restarted| {
+                                    eprintln!("AIYORI_DESKTOP_RESTARTED port={}", restarted.port);
+                                    reopen_hub(&app_handle, restarted.port);
+                                },
+                                |report| {
+                                    eprintln!("AIYORI_DESKTOP_ERROR {report}");
+                                    let detail = format!("{report}\n\n{}", strings.error_hint);
+                                    show_crash(&app_handle, splash, strings.crash_title, &detail);
+                                },
+                            );
                         }
                         Err(err_msg) => {
                             eprintln!("AIYORI_DESKTOP_ERROR {err_msg}");

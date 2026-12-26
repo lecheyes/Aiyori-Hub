@@ -20,6 +20,13 @@ pub const SHUTDOWN_COMMAND: &str = "AIYORI_SIDECAR_SHUTDOWN";
 pub const READY_TIMEOUT_SECS: u64 = 20;
 pub const SHUTDOWN_GRACE_MS: u64 = 3000;
 const MAX_STDERR_LINES: usize = 16;
+const MAX_REPORT_CHARS: usize = 200;
+/// Trechos que costumam preceder um segredo: a linha é cortada ali.
+const SECRET_MARKERS: [&str; 14] = [
+    "api_key", "apikey", "api-key", "api key", "authorization", "bearer", "token", "password",
+    "passwd", "secret", "cookie", "?key=", "&key=", "aiyori_lan",
+];
+const SHUTTING_DOWN: &str = "Sidecar startup aborted: the app is shutting down.";
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -74,6 +81,86 @@ pub enum PortDecision {
     SpawnOnPort(u16),
     ReuseExisting(u16),
     SpawnEphemeral,
+}
+
+fn strip_ansi(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        for next in chars.by_ref() {
+            if next.is_ascii_alphabetic() {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Sequências longas sem separador (chaves, JWTs, hashes) viram `[redacted]`.
+fn redact_opaque(line: &str) -> String {
+    let is_opaque = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let mut out = String::with_capacity(line.len());
+    let mut run = String::new();
+    for c in line.chars().chain(std::iter::once('\n')) {
+        if is_opaque(c) {
+            run.push(c);
+            continue;
+        }
+        out.push_str(if run.len() >= 32 { "[redacted]" } else { &run });
+        run.clear();
+        if c != '\n' {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Prepara o final do stderr para ser mostrado ao usuário: sem cores, segredos ou pasta pessoal.
+pub fn sanitize_stderr(lines: &[String], home: Option<&str>) -> String {
+    let home = home.filter(|h| h.len() > 3);
+    lines
+        .iter()
+        .filter_map(|raw| {
+            let mut line = strip_ansi(raw);
+            if let Some(home) = home {
+                line = line
+                    .replace(home, "~")
+                    .replace(&home.replace('\\', "/"), "~");
+            }
+            // to_ascii_lowercase preserva os índices de bytes da linha original
+            let lower = line.to_ascii_lowercase();
+            let cut = SECRET_MARKERS
+                .iter()
+                .filter_map(|m| lower.find(m).map(|at| at + m.len()))
+                .min();
+            if let Some(end) = cut {
+                line.truncate(end);
+                line.push_str(" [redacted]");
+            }
+            let line = redact_opaque(line.trim_end());
+            if line.is_empty() {
+                None
+            } else if line.chars().count() > MAX_REPORT_CHARS {
+                Some(line.chars().take(MAX_REPORT_CHARS).chain(['…']).collect())
+            } else {
+                Some(line)
+            }
+        })
+        .collect::<Vec<String>>()
+        .join("\n")
+}
+
+fn tail_report(tail: &Mutex<VecDeque<String>>) -> String {
+    let lines: Vec<String> = tail
+        .lock()
+        .map(|buf| buf.iter().cloned().collect())
+        .unwrap_or_default();
+    let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok();
+    sanitize_stderr(&lines, home.as_deref())
 }
 
 /// Parses an `AIYORI_SIDECAR_READY {...}` line emitted by `hub.sidecar`.
@@ -366,8 +453,12 @@ fn decode_chunked_body(raw: &str) -> String {
             out.push_str(after_size);
             break;
         }
-        out.push_str(&after_size[..len]);
-        rest = after_size[len..].strip_prefix("\r\n").unwrap_or(&after_size[len..]);
+        // `get`: um tamanho inválido no meio de um caractere UTF-8 não pode derrubar a thread.
+        let (Some(chunk), Some(tail)) = (after_size.get(..len), after_size.get(len..)) else {
+            break;
+        };
+        out.push_str(chunk);
+        rest = tail.strip_prefix("\r\n").unwrap_or(tail);
     }
     out
 }
@@ -376,19 +467,16 @@ pub fn is_aiyori_status_ok(port: u16) -> bool {
     let Some((status, body)) = http_get_loopback(port, "/api/status", 800) else {
         return false;
     };
-    if status != 200 {
-        return false;
-    }
-    if body.trim().is_empty() {
-        return true;
-    }
-    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&body) else {
-        return true;
-    };
-    if let Some(app) = map.get("app").and_then(Value::as_str) {
-        return app.to_ascii_lowercase().contains("aiyori");
-    }
-    true
+    status == 200 && is_aiyori_status_body(&body)
+}
+
+/// Só reaproveita a porta se o serviço se identificar: um 200 genérico (ex.: servidor de
+/// desenvolvimento com fallback de SPA) não pode receber a janela do Hub.
+fn is_aiyori_status_body(body: &str) -> bool {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.get("app").and_then(Value::as_str).map(str::to_ascii_lowercase))
+        .is_some_and(|app| app.contains("aiyori"))
 }
 
 fn detect_local_lan_ip() -> Option<String> {
@@ -452,6 +540,7 @@ struct SidecarInner {
     data_dir: PathBuf,
     attached_external: bool,
     shutdown_done: bool,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
 }
 
 pub struct SidecarManager {
@@ -469,6 +558,7 @@ impl SidecarManager {
                 data_dir,
                 attached_external: false,
                 shutdown_done: false,
+                stderr_tail: Arc::default(),
             }),
         }
     }
@@ -554,6 +644,16 @@ impl SidecarManager {
             command.creation_flags(CREATE_NO_WINDOW);
         }
 
+        // O filho é registrado sob o mesmo lock que `shutdown` usa: não há instante em que ele exista
+        // sem que um fechamento do app (durante o boot) consiga encerrá-lo.
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Sidecar state unavailable".to_string())?;
+        if guard.shutdown_done {
+            return Err(SHUTTING_DOWN.to_string());
+        }
+
         let mut child = command.spawn().map_err(|err| {
             format!(
                 "Failed to spawn sidecar ({}): {err}",
@@ -574,14 +674,20 @@ impl SidecarManager {
             }
         };
 
-        let stdin = child.stdin.take();
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "Sidecar stdout pipe unavailable".to_string())?;
+        let stdout = child.stdout.take();
         let stderr = child.stderr.take();
-
+        guard.stdin = child.stdin.take();
+        guard.child = Some(child);
+        guard.job = job;
+        guard.attached_external = false;
         let stderr_tail = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(MAX_STDERR_LINES)));
+        guard.stderr_tail = Arc::clone(&stderr_tail);
+        drop(guard);
+        let Some(stdout) = stdout else {
+            self.kill_child();
+            return Err("Sidecar stdout pipe unavailable".to_string());
+        };
+
         if let Some(err_stream) = stderr {
             let tail_clone = Arc::clone(&stderr_tail);
             thread::Builder::new()
@@ -618,28 +724,17 @@ impl SidecarManager {
         match rx.recv_timeout(Duration::from_secs(READY_TIMEOUT_SECS)) {
             Ok(ready) => {
                 if let Ok(mut guard) = self.inner.lock() {
-                    guard.child = Some(child);
-                    guard.stdin = stdin;
-                    guard.job = job;
+                    if guard.shutdown_done {
+                        return Err(SHUTTING_DOWN.to_string());
+                    }
                     guard.port = ready.port;
-                    guard.attached_external = false;
-                    guard.shutdown_done = false;
                 }
                 Ok(ready)
             }
             Err(recv_err) => {
-                drop(stdin);
-                if let Some(j) = job.as_ref() {
-                    j.terminate(1);
-                }
-                let _ = child.kill();
-                let _ = child.wait();
-                drop(job);
+                self.kill_child();
 
-                let tail_text = stderr_tail
-                    .lock()
-                    .map(|buf| buf.iter().cloned().collect::<Vec<_>>().join("\n"))
-                    .unwrap_or_default();
+                let tail_text = tail_report(&stderr_tail);
 
                 let reason = match recv_err {
                     mpsc::RecvTimeoutError::Timeout => {
@@ -655,6 +750,79 @@ impl SidecarManager {
                     Err(format!("{reason}\n\n{tail_text}"))
                 }
             }
+        }
+    }
+
+    /// Bloqueia até o filho gerenciado morrer sem ninguém ter pedido e devolve o relatório.
+    /// `None`: o app está fechando/atualizando ou o serviço na porta não é filho nosso.
+    pub fn wait_unexpected_exit(&self, poll: Duration) -> Option<String> {
+        loop {
+            thread::sleep(poll);
+            let (status, job, tail) = {
+                let mut guard = self.inner.lock().ok()?;
+                if guard.shutdown_done || guard.attached_external {
+                    return None;
+                }
+                let Ok(Some(status)) = guard.child.as_mut()?.try_wait() else {
+                    continue;
+                };
+                guard.child = None;
+                guard.stdin = None;
+                (status, guard.job.take(), Arc::clone(&guard.stderr_tail))
+            };
+            drop(job); // encerra o que o sidecar deixou vivo (aria2, ffmpeg)
+            thread::sleep(Duration::from_millis(200)); // o leitor do stderr esvazia o pipe
+            return Some(format!("Sidecar {status}\n\n{}", tail_report(&tail)));
+        }
+    }
+
+    /// Vigia o sidecar pelo resto da sessão: reinicia uma única vez; na segunda queda, desiste e avisa.
+    pub fn supervise(
+        &self,
+        cmd_spec: &SidecarCommand,
+        config: &AppConfig,
+        parent_pid: u32,
+        poll: Duration,
+        mut on_restart: impl FnMut(&ReadyInfo),
+        on_give_up: impl FnOnce(String),
+    ) {
+        if self.wait_unexpected_exit(poll).is_none() {
+            return;
+        }
+        // mesma porta de antes, para a webview (e o localStorage dela) continuar na mesma origem
+        let config = AppConfig {
+            port: self.current_port(),
+            ..config.clone()
+        };
+        match self.start(cmd_spec, &config, parent_pid) {
+            Ok(ready) => on_restart(&ready),
+            Err(err) => {
+                if !self.is_shutdown_done() {
+                    on_give_up(err);
+                }
+                return;
+            }
+        }
+        if let Some(report) = self.wait_unexpected_exit(poll) {
+            on_give_up(report);
+        }
+    }
+
+    /// Mata na hora o sidecar registrado (falha de boot).
+    fn kill_child(&self) {
+        let (child, stdin, job) = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            (guard.child.take(), guard.stdin.take(), guard.job.take())
+        };
+        drop(stdin);
+        if let Some(j) = job.as_ref() {
+            j.terminate(1);
+        }
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 
@@ -727,6 +895,40 @@ mod tests {
         dir
     }
 
+    /// Processo que vive 30 s e nunca emite READY, ignorando os argumentos que `start` acrescenta.
+    fn silent_sidecar() -> SidecarCommand {
+        let (program, args): (&str, &[&str]) = if cfg!(windows) {
+            ("powershell", &["-NoProfile", "-Command", "Start-Sleep -Seconds 30 #"])
+        } else {
+            ("sh", &["-c", "exec sleep 30", "sidecar"])
+        };
+        SidecarCommand {
+            mode: SidecarMode::DevPython,
+            program: PathBuf::from(program),
+            args_prefix: args.iter().map(|a| a.to_string()).collect(),
+            work_dir: None,
+        }
+    }
+
+    #[test]
+    fn shutdown_during_startup_kills_the_booting_sidecar() {
+        let dir = unique_temp_dir("boot_shutdown");
+        let manager = Arc::new(SidecarManager::new(0, dir.clone()));
+        let config = AppConfig { port: 0, ..AppConfig::default() };
+        let (starter, cfg) = (Arc::clone(&manager), config.clone());
+        let started = Instant::now();
+        let boot = thread::spawn(move || starter.start(&silent_sidecar(), &cfg, std::process::id()));
+        thread::sleep(Duration::from_millis(800));
+        manager.shutdown();
+        // o `start` só destrava quando o stdout do filho fecha, ou seja, quando ele morre
+        assert!(boot.join().expect("thread de boot").is_err());
+        assert!(started.elapsed() < Duration::from_secs(12), "filho sobreviveu ao shutdown");
+
+        let after = manager.start(&silent_sidecar(), &config, std::process::id());
+        assert!(after.unwrap_err().contains("shutting down"), "não pode subir depois do shutdown");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn parses_valid_and_invalid_ready_lines() {
         let line = r#"AIYORI_SIDECAR_READY {"host": "127.0.0.1", "port": 18770, "version": "1.0.0"}"#;
@@ -745,6 +947,20 @@ mod tests {
         assert!(parse_ready_line(r#"AIYORI_SIDECAR_READY {not json}"#).is_none());
         assert!(parse_ready_line(r#"AIYORI_SIDECAR_READY {"host":"127.0.0.1","port":0,"version":"1.0.0"}"#).is_none());
         assert!(parse_ready_line(r#"AIYORI_SIDECAR_READY {"host":"   ","port":18770,"version":"1.0.0"}"#).is_none());
+    }
+
+    #[test]
+    fn only_reuses_port_when_service_identifies_as_aiyori() {
+        assert!(is_aiyori_status_body(r#"{"app":"Aiyori Hub","version":"4.0.0"}"#));
+        for body in ["", "<!doctype html>", "[]", "{}", r#"{"app":1}"#, r#"{"app":"Outro"}"#] {
+            assert!(!is_aiyori_status_body(body), "aceitou {body:?}");
+        }
+    }
+
+    #[test]
+    fn chunked_body_survives_split_inside_utf8_char() {
+        assert_eq!(decode_chunked_body("3\r\nabc\r\n0\r\n\r\n"), "abc");
+        assert_eq!(decode_chunked_body("1\r\né\r\n0\r\n\r\n"), "");
     }
 
     #[test]
@@ -864,5 +1080,104 @@ mod tests {
         assert!(mgr.is_shutdown_done());
         mgr.shutdown();
         assert!(mgr.is_shutdown_done());
+    }
+
+    /// Emite READY, vive `secs`, escreve um segredo no stderr e morre com código 3.
+    fn crashing_sidecar(secs: u32) -> SidecarCommand {
+        let (program, args): (&str, Vec<String>) = if cfg!(windows) {
+            let script = format!(
+                "$q=[char]34; Write-Output ('{READY_PREFIX} {{'+$q+'host'+$q+':'+$q+'127.0.0.1'+$q+','+$q+'port'+$q+':45999,'+$q+'version'+$q+':'+$q+'t'+$q+'}}'); Start-Sleep -Seconds {secs}; [Console]::Error.WriteLine('boom api_key=SEGREDO123'); exit 3 #"
+            );
+            ("powershell", vec!["-NoProfile".into(), "-Command".into(), script])
+        } else {
+            let script = format!(
+                "echo '{READY_PREFIX} {{\"host\":\"127.0.0.1\",\"port\":45999,\"version\":\"t\"}}'; sleep {secs}; echo 'boom api_key=SEGREDO123' >&2; exit 3"
+            );
+            ("sh", vec!["-c".into(), script, "sidecar".into()])
+        };
+        SidecarCommand {
+            mode: SidecarMode::DevPython,
+            program: PathBuf::from(program),
+            args_prefix: args,
+            work_dir: None,
+        }
+    }
+
+    #[test]
+    fn supervise_restarts_once_then_gives_up_with_sanitized_stderr() {
+        let dir = unique_temp_dir("supervise_crash");
+        let manager = SidecarManager::new(0, dir.clone());
+        let config = AppConfig { port: 0, ..AppConfig::default() };
+        let cmd = crashing_sidecar(1);
+        manager.start(&cmd, &config, std::process::id()).expect("primeiro boot");
+
+        let mut restarts = 0;
+        let mut report = None;
+        manager.supervise(
+            &cmd,
+            &config,
+            std::process::id(),
+            Duration::from_millis(50),
+            |_| restarts += 1,
+            |detail| report = Some(detail),
+        );
+
+        assert_eq!(restarts, 1, "uma única tentativa de reinício");
+        let report = report.expect("segunda queda avisa o usuário");
+        assert!(report.contains("boom"), "{report}");
+        assert!(!report.contains("SEGREDO123"), "{report}");
+        manager.shutdown();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn supervise_stays_quiet_on_intentional_shutdown() {
+        let dir = unique_temp_dir("supervise_quit");
+        let manager = Arc::new(SidecarManager::new(0, dir.clone()));
+        let config = AppConfig { port: 0, ..AppConfig::default() };
+        let cmd = crashing_sidecar(30);
+        manager.start(&cmd, &config, std::process::id()).expect("boot");
+
+        let watched = Arc::clone(&manager);
+        let watcher = thread::spawn(move || {
+            let mut events = 0;
+            let mut failed = false;
+            watched.supervise(
+                &cmd,
+                &config,
+                std::process::id(),
+                Duration::from_millis(50),
+                |_| events += 1,
+                |_| failed = true,
+            );
+            (events, failed)
+        });
+        thread::sleep(Duration::from_millis(400));
+        manager.shutdown();
+        assert_eq!(watcher.join().expect("vigia"), (0, false));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sanitize_stderr_redacts_secrets_paths_and_noise() {
+        let lines: Vec<String> = [
+            "\u{1b}[31mERROR\u{1b}[0m Authorization: Bearer abc.def.ghi",
+            "GET https://indexer.example/api?apikey=123456&q=x failed",
+            r#"  File "C:\Users\Fulano\app\hub\server.py", line 3"#,
+            "opaque AbCdEfGhIjKlMnOpQrStUvWxYz0123456789 end",
+            "",
+            "KeyError: 'media'",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let out = sanitize_stderr(&lines, Some(r"C:\Users\Fulano"));
+        for secret in ["abc.def.ghi", "123456", "Fulano", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789", "\u{1b}"] {
+            assert!(!out.contains(secret), "vazou {secret}: {out}");
+        }
+        assert!(out.contains("server.py") && out.contains("KeyError: 'media'"), "{out}");
+        assert_eq!(out.lines().count(), 5, "linha vazia sai: {out}");
+        let long = vec!["é ".repeat(400)];
+        assert!(sanitize_stderr(&long, None).chars().count() <= 201);
     }
 }

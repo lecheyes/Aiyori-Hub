@@ -69,6 +69,17 @@ const seasonLabel = (s) => (SEASON_KEYS[s] ? T(SEASON_KEYS[s]) : (s || ''));
 const TRENDING_GENRES = ['Todos', 'Action', 'Adventure', 'Comedy', 'Drama', 'Ecchi', 'Fantasy', 'Horror',
   'Mecha', 'Music', 'Mystery', 'Psychological', 'Romance', 'Sci-Fi', 'Slice of Life', 'Sports'];
 const DISCOVER_GENRES = TRENDING_GENRES.slice(1);
+const NARROW = window.matchMedia('(max-width: 767px)');
+/** Em tela estreita o placeholder longo é cortado; o atributo mantém a troca de idioma coerente. */
+function setSearchPlaceholder(input, isCinema) {
+  const key = NARROW.matches ? 'top.search_short' : isCinema ? 'top.search_cinema' : 'top.search';
+  input.dataset.i18nPlaceholder = key;
+  input.placeholder = T(key);
+}
+NARROW.addEventListener('change', () => {
+  const input = document.getElementById('search-input');
+  if (input) setSearchPlaceholder(input, document.documentElement.dataset.appMode === 'cinema');
+});
 const seasonYearLabel = (m) => [seasonLabel(m && m.season), m && m.seasonYear].filter(Boolean).join(' ');
 const LOCAL_MEDIA_MAP = new Map();
 
@@ -670,11 +681,18 @@ function mediaCard(m, extra = {}) {
     extra.badge ? h('span', { class: 'badge', text: extra.badge }) : null,
     scoreTxt ? h('span', { class: 'badge score', text: scoreTxt }) : null,
     favBtn,
+    extra.unwatched > 0 ? unwatchedBadge(extra.unwatched) : null,
     extra.progress > 0 ? progressBar(extra.progress * 100, 'bar card-bar') : null),
   h('div', { class: 'ttl', text: title(m) }),
   h('div', { class: 'meta', text: extra.meta || [FORMAT[m.format] || m.format, m.seasonYear, m.episodes ? `${m.episodes} ep` : null].filter(Boolean).join(' · ') }));
   if (m && m.id && !extra.noHover) HoverPreview.attach(cardEl, m, extra);
   return cardEl;
+}
+
+function unwatchedBadge(n) {
+  const label = T('a.unwatched_n', { n });
+  return h('span', { class: 'unwatched-badge', title: label },
+    h('span', { 'aria-hidden': 'true', text: String(n) }), h('span', { class: 'sr-only', text: label }));
 }
 
 function cwCard(item) {
@@ -829,7 +847,9 @@ function cascadeImg(srcs, placeholder) {
 }
 const epImage = (ep) => cascadeImg(ep.images && ep.images.length ? ep.images : [ep.image], () => h('div', { class: 'epc-ph', text: '◫' }));
 
-function closeEpMenus() { document.querySelectorAll('.epc-menu').forEach((x) => x.remove()); }
+function closeEpMenus() {
+  document.querySelectorAll('.epc-menu:not(.ghost-out)').forEach((x) => { window.AiyoriMotion?.ghostOut(x); x.remove(); });
+}
 
 function openEpInfo(m, ep, file) {
   const dlg = h('dialog', { class: 'glass ep-info-dlg' });
@@ -913,6 +933,17 @@ async function renderEpisodeGrid(box, m, files, fallbackRows, searchEp, watched 
         : (wasSeen ? [T('a.seen'), 'seen'] : [T('w.watch'), 'find']));
     return { f, act, pct, state };
   };
+  const hideSpoilers = !!(window.AiyoriPrefs && window.AiyoriPrefs.get().hide_episode_spoilers);
+  const isSpoiler = (ep) => hideSpoilers && !watchedSet.has(ep.number) && !window.AiyoriUX.isSeen(localBy.get(ep.number));
+  const epLabel = (ep) => `${T('a.episode', { n: ep.number })}${ep.title && !isSpoiler(ep) ? `: ${ep.title}` : ''}`;
+  /** Botão "revelar" (toque e teclado): alterna sem abrir o episódio. */
+  const revealBtn = () => h('button', { class: 'epc-btn ep-reveal', type: 'button', title: T('ep.reveal'), 'aria-label': T('ep.reveal'), 'aria-pressed': 'false',
+    onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); },
+    onclick: (e) => {
+      e.stopPropagation();
+      const on = e.currentTarget.closest('.spoiler').classList.toggle('revealed');
+      e.currentTarget.setAttribute('aria-pressed', String(on));
+    } }, svgIcon([['path', { d: 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z' }], ['circle', { cx: '12', cy: '12', r: '3' }]]));
   const openEp = (ep) => {
     const { f, act } = epState(ep);
     closeEpMenus();
@@ -922,14 +953,16 @@ async function renderEpisodeGrid(box, m, files, fallbackRows, searchEp, watched 
   };
   const spotCard = (ep) => {
     const { pct, state } = epState(ep);
-    return h('div', { class: 'ep-spot-card', tabindex: '0', role: 'button', 'data-ep': String(ep.number), 'aria-label': `${T('a.episode', { n: ep.number })}${ep.title ? `: ${ep.title}` : ''}`,
+    const spoiler = isSpoiler(ep);
+    return h('div', { class: `ep-spot-card${spoiler ? ' spoiler' : ''}`, tabindex: '0', role: 'button', 'data-ep': String(ep.number), 'aria-label': epLabel(ep),
       onclick: () => openEp(ep), onkeydown: (e) => { if (e.key === 'Enter') openEp(ep); } },
     epImage(ep),
     h('span', { class: `epc-state ${state[1]}`, text: state[0] }),
     h('div', { class: 'ep-spot-txt' },
       h('div', { class: 'ep-spot-num' }, T('a.episode_of', { n: ep.number, total: items.length }), ep.duration ? h('span', { class: 'epc-dur', text: `${ep.duration}m` }) : null, ...epFlagBadges(ep.number)),
       h('div', { class: 'ep-spot-title', text: ep.title || T('a.episode', { n: ep.number }) })),
-    pct > 0 ? progressBar(pct, 'bar epc-bar') : null);
+    pct > 0 ? progressBar(pct, 'bar epc-bar') : null,
+    spoiler ? revealBtn() : null);
   };
   const spotTrack = h('div', { class: 'ep-spot-track no-scrollbar' });
   const spotBars = h('div', { class: 'ep-spot-bars', role: 'group', 'aria-label': T('a.spot_pages') });
@@ -975,7 +1008,7 @@ async function renderEpisodeGrid(box, m, files, fallbackRows, searchEp, watched 
       () => window.AiyoriOffline.openSheet(f.id, `${title(m)} · ${T('a.episode', { n: ep.number })}`), 'epc-phone-btn'));
     acts.append(
       mkBtn('⋮', T('epinfo.more_actions'), (e) => {
-        const had = acts.querySelector('.epc-menu');
+        const had = acts.querySelector('.epc-menu:not(.ghost-out)');
         closeEpMenus();
         if (had) return;
         const item = (txt, fn) => h('button', { class: 'epc-mi', type: 'button', role: 'menuitem', text: txt,
@@ -989,13 +1022,15 @@ async function renderEpisodeGrid(box, m, files, fallbackRows, searchEp, watched 
         acts.append(menu);
         e.currentTarget.blur();
       }));
+    const spoiler = isSpoiler(ep);
+    if (spoiler) acts.prepend(revealBtn());
     const hasThumb = Boolean((ep.images && ep.images.some(Boolean)) || ep.image);
     const thumb = hasThumb ? h('div', { class: 'epc-thumb' },
       epImage(ep),
       h('span', { class: `epc-state ${state[1]}`, text: state[0] }),
       pct > 0 ? progressBar(pct, 'bar epc-bar') : null) : null;
-    return h('div', { class: `epc${seen ? ' seen' : ''}${hasThumb ? '' : ' no-thumb'}`, tabindex: '0', role: 'button', 'data-ep': String(ep.number),
-      'aria-label': `${T('a.episode', { n: ep.number })}${ep.title ? `: ${ep.title}` : ''}`,
+    return h('div', { class: `epc${seen ? ' seen' : ''}${hasThumb ? '' : ' no-thumb'}${spoiler ? ' spoiler' : ''}`, tabindex: '0', role: 'button', 'data-ep': String(ep.number),
+      'aria-label': epLabel(ep),
       onclick: go1, onkeydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) go1(); } },
     thumb,
     h('div', { class: 'epc-main' },
@@ -1080,7 +1115,7 @@ function mediaExtraSections(m, view) {
   }
   if (rel.length) {
     const relBadge = (e) => (e.node.type === 'ANIME' ? relLabel(e.relationType)
-      : (e.node.format === 'NOVEL' ? 'Novel' : e.node.format === 'ONE_SHOT' ? 'One-shot' : 'Mangá'));
+      : (e.node.format === 'NOVEL' ? 'Novel' : e.node.format === 'ONE_SHOT' ? 'One-shot' : T('a.manga')));
     out.push(sec(T('a.related'), rel.length, h('div', { class: 'grid media-rel' }, rel.map((e) => mediaCard(
       { ...e.node, averageScore: null },
       { badge: relBadge(e), noHover: e.node.type !== 'ANIME',
@@ -1220,7 +1255,7 @@ async function viewMedia(view, id, queryTab = 'eps') {
         h('h1', { text: title(m) }),
         t.native ? h('div', { class: 'muted', text: [t.romaji, t.native].filter(Boolean).join(' · ') }) : null,
         h('div', { class: 'pills' },
-          [FORMAT[m.format] || m.format, m.season && m.seasonYear ? `${m.season} ${m.seasonYear}` : m.seasonYear,
+          [FORMAT[m.format] || m.format, seasonYearLabel(m),
             m.episodes ? T('a.episodes_count', { n: m.episodes }) : null,
             m.studios && m.studios.nodes && m.studios.nodes[0] ? m.studios.nodes[0].name : null]
             .filter(Boolean).map((x) => pill(x)),
@@ -1448,6 +1483,99 @@ function visibleInterval(fn, ms) {
   document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - last >= ms) tick(); });
 }
 
+// ---------- paleta de comandos (Ctrl+K ou /) ----------
+let palette = null;
+
+function paletteThumb(src, placeholder) {
+  const el = cascadeImg([src], placeholder);
+  if (el.tagName === 'IMG') el.classList.add('search-ac-thumb');
+  return el;
+}
+
+function buildPalette() {
+  const st = { rows: [], found: [], idx: 0, busy: false, ctl: null, timer: 0 };
+  const input = h('input', { class: 'palette-input', type: 'text', role: 'combobox', 'aria-controls': 'palette-list',
+    'aria-expanded': 'true', 'aria-autocomplete': 'list', autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'go' });
+  const list = h('div', { class: 'palette-list', id: 'palette-list', role: 'listbox' });
+  const status = h('div', { class: 'search-ac-status', role: 'status' });
+  const dlg = h('dialog', { class: 'palette', id: 'palette' }, input, list, status);
+
+  const run = (item) => { if (!item) return; dlg.close(); go(item.href); };
+  const mark = (idx) => {
+    st.idx = st.rows.length ? (idx + st.rows.length) % st.rows.length : 0;
+    [...list.children].forEach((row, i) => {
+      row.classList.toggle('active', i === st.idx);
+      row.setAttribute('aria-selected', String(i === st.idx));
+      if (i === st.idx) { input.setAttribute('aria-activedescendant', row.id); row.scrollIntoView({ block: 'nearest' }); }
+    });
+    if (!st.rows.length) input.removeAttribute('aria-activedescendant');
+  };
+  const draw = () => {
+    const actions = window.AiyoriUX.filterActions(window.AiyoriUX.paletteActions(currentSearchMode()), input.value, T)
+      .map((a) => ({ href: a.href, title: T(a.labelKey) }));
+    st.rows = [...actions, ...st.found];
+    put(list, st.rows.map((it, i) => {
+      const ph = () => h('span', { class: 'search-ac-ph', 'aria-hidden': 'true', text: String(it.title || '?').slice(0, 1).toUpperCase() });
+      return h('button', { class: 'search-ac-item', type: 'button', role: 'option', id: `palette-opt-${i}`, tabindex: '-1', onclick: () => run(it) },
+        it.thumb ? paletteThumb(it.thumb, ph) : null,
+        h('span', { class: 'search-ac-info' }, h('span', { class: 'search-ac-title', text: it.title }),
+          it.meta ? h('span', { class: 'search-ac-meta', text: it.meta }) : null));
+    }));
+    status.textContent = st.busy ? T('pal.searching') : (st.rows.length ? '' : T('pal.empty'));
+    status.hidden = !status.textContent;
+    mark(0);
+  };
+  const cancel = () => { clearTimeout(st.timer); if (st.ctl) st.ctl.abort(); st.ctl = null; st.busy = false; };
+  const search = () => {
+    cancel();
+    st.found = [];
+    const q = input.value.trim();
+    st.busy = q.length >= 2;
+    draw();
+    if (!st.busy) return;
+    const mode = currentSearchMode();   // Cinema só consulta as fontes do Cinema
+    st.timer = setTimeout(async () => {
+      const ctl = st.ctl = new AbortController();
+      let items = [];
+      try { items = await fetchSearchSuggestions(q, mode, ctl.signal); }
+      catch (e) { if (e && e.name === 'AbortError') return; }
+      if (ctl !== st.ctl || mode !== currentSearchMode()) return;
+      st.found = items;
+      st.busy = false;
+      draw();
+    }, 250);
+  };
+
+  input.addEventListener('input', search);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); mark(st.idx + (e.key === 'ArrowDown' ? 1 : -1)); }
+    else if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); run(st.rows[st.idx]); }
+  });
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });   // clique no fundo
+  dlg.addEventListener('close', cancel);
+  document.body.append(dlg);
+  return {
+    open() {
+      input.value = '';
+      input.placeholder = T('pal.placeholder');
+      input.setAttribute('aria-label', T('pal.title'));
+      dlg.setAttribute('aria-label', T('pal.title'));
+      dlg.showModal();
+      search();
+      input.focus();
+    },
+  };
+}
+
+/** `false` quando não deve abrir (player aberto ou outro diálogo na frente): a tecla segue o caminho normal. */
+function openPalette() {
+  if (!document.getElementById('player').hidden || document.querySelector('dialog[open]')) return false;
+  closeSearchAc(); closeMore(); closeEpMenus(); HoverPreview.hideNow();
+  if (!palette) palette = buildPalette();
+  palette.open();
+  return true;
+}
+
 // ---------- roteador ----------
 function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 
@@ -1458,7 +1586,7 @@ const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)'
  *  Só os cards dentro da viewport animam: os de fora (carrosséis, fim da grade) ganham `.no-enter` e não
  *  disparam animação nenhuma — antes eram centenas de animações com atraso por rota (≈200 recálculos de
  *  estilo por troca de tela). Leitura de todos os retângulos primeiro e escrita depois (um layout só). */
-const ENTER_SEL = '.card, .cw, .ep, .vocab-item, .dl, .panel, .cat, .cinema-card, .cinema-ep, .cinema-rel, .cinema-addon-box';
+const ENTER_SEL = '.card, .cw, .ep, .vocab-item, .dl, .panel, .cat, .cinema-card, .cinema-ep, .cinema-rel';
 function animateIn(root) {
   if (!root || reducedMotion()) return;
   root.classList.remove('view-enter');
@@ -1483,7 +1611,10 @@ function hideAnimated(el, after) {
   const done = () => { el.classList.remove('closing'); el.hidden = true; if (after) after(); };
   if (reducedMotion()) { done(); return; }
   el.classList.add('closing');
-  setTimeout(() => { if (el.classList.contains('closing')) done(); }, 190);
+  // a duração vem do CSS (sheet 220 ms, pop 180 ms): um valor fixo cortava o fim do sheet
+  const ms = parseFloat(getComputedStyle(el).animationDuration) * 1000 || 180;
+  clearTimeout(el.hideTimer);
+  el.hideTimer = setTimeout(() => { if (el.classList.contains('closing')) done(); }, ms + 20);
 }
 function showAnimated(el) { el.classList.remove('closing'); el.hidden = false; }
 
@@ -1501,7 +1632,7 @@ function setTopLoading(on) {
 function syncAppMode() {
   // Downloads/Configurações abertos a partir do Cinema ficam no Cinema (rota espelho, preserva ?tab=…)
   if (document.documentElement.dataset.appMode === 'cinema' && /^#\/(downloads|settings|plugins)($|\?)/.test(location.hash)) {
-    history.replaceState(null, '', `#/movies/${location.hash.slice(2)}`);
+    history.replaceState(history.state, '', `#/movies/${location.hash.slice(2)}`);
   }
   const isCinema = /^#\/movies($|[/?])/.test(location.hash);
   const was = document.documentElement.dataset.appMode === 'cinema';
@@ -1535,7 +1666,7 @@ function closeSearchAc() {
   acIdx = -1;
   const box = document.getElementById('search-ac');
   const input = document.getElementById('search-input');
-  if (box) { box.hidden = true; box.replaceChildren(); }
+  if (box) { window.AiyoriMotion?.ghostOut(box); box.hidden = true; box.replaceChildren(); }
   if (input) {
     input.setAttribute('aria-expanded', 'false');
     input.removeAttribute('aria-activedescendant');
@@ -1571,6 +1702,7 @@ function renderSearchAc(items, opts = {}) {
   const box = document.getElementById('search-ac');
   const input = document.getElementById('search-input');
   if (!box || !input) return;
+  document.querySelectorAll('.search-ac.ghost-out').forEach((x) => x.remove());
   acIdx = -1;
   input.removeAttribute('aria-activedescendant');
   if (opts.loading) {
@@ -1697,7 +1829,26 @@ function scheduleSearchAc(raw) {
 }
 
 let routeSeq = 0;
-async function route() {
+const scrollMemory = window.AiyoriUX.createScrollMemory();
+let renderedRoute = null;       // hash da tela já desenhada; null enquanto carrega (não grava rolagem de skeleton)
+
+const jumpTo = (top) => window.scrollTo({ top, behavior: 'instant' });
+
+/** Listas que chegam depois do render ainda não têm altura: insiste por até 2 s, sem brigar com o usuário. */
+function restoreScroll(y) {
+  jumpTo(y);
+  if (!y) return;
+  let tries = 0;
+  let timer = 0;
+  const stop = () => clearInterval(timer);
+  timer = viewScope.interval(() => { if (Math.abs(window.scrollY - y) < 2 || ++tries > 20) stop(); else jumpTo(y); }, 100);
+  for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) viewScope.on(window, type, stop, { passive: true });
+}
+
+async function route(event) {
+  // oldURL: a tela pode ter reescrito o próprio hash (filtros) depois de desenhada
+  if (renderedRoute !== null) scrollMemory.save(event && event.oldURL ? new URL(event.oldURL).hash : renderedRoute, window.scrollY);
+  renderedRoute = null;
   closeSearchAc();
   closeEpMenus();
   HoverPreview.hideNow();
@@ -1724,11 +1875,11 @@ async function route() {
   let [, page = 'library', arg = '', arg2 = ''] = `/${hashPath}`.split('/');
   if (page === 'providers') {
     const targetHash = `#/plugins${hashQuery ? `?${hashQuery}` : ''}`;
-    try { history.replaceState(null, '', targetHash); } catch { location.hash = targetHash; }
+    try { history.replaceState(history.state, '', targetHash); } catch { location.hash = targetHash; }
     page = 'plugins';
   } else if (page === 'movies' && arg === 'addons') {
     const targetHash = `#/movies/plugins${hashQuery ? `?${hashQuery}` : ''}`;
-    try { history.replaceState(null, '', targetHash); } catch { location.hash = targetHash; }
+    try { history.replaceState(history.state, '', targetHash); } catch { location.hash = targetHash; }
     arg = 'plugins';
   }
   if (page === 'movies' && ['downloads', 'settings', 'notebook'].includes(arg)) [page, arg] = [arg, ''];
@@ -1746,7 +1897,7 @@ async function route() {
   if (mobPill) mobPill.setAttribute('href', isCinema ? '#/library' : '#/movies');
   if (mobLbl) mobLbl.textContent = isCinema ? T('mode.anime') : T('mode.cinema_short');
   const topSearch = document.getElementById('search-input');
-  if (topSearch) topSearch.placeholder = T(isCinema ? 'top.search_cinema' : 'top.search');
+  if (topSearch) setSearchPlaceholder(topSearch, isCinema);
 
   if (page !== 'discover') discoverLiveSearch = null;
   const cinemaNavKey = isCinema && page === 'movies'
@@ -1759,6 +1910,8 @@ async function route() {
   });
   closeMore();
   document.body.dataset.page = page;
+  const routeKey = location.hash;
+  const returning = window.AiyoriUX.visitHistory(history);
   setTopLoading(true);
   loading(view);
   try {
@@ -1787,7 +1940,8 @@ async function route() {
   if (seq !== routeSeq) return;
   animateIn(view);
   view.focus({ preventScroll: true });
-  window.scrollTo(0, 0);
+  renderedRoute = routeKey;
+  restoreScroll(returning ? scrollMemory.recall(routeKey) : 0);
 }
 
 // ---------- navegação: trilho compacto nativo (desktop) e folha “Mais” (celular) ----------
@@ -1918,6 +2072,10 @@ document.addEventListener('DOMContentLoaded', () => {
   }, { passive: true });
   // Pré-carrega mapa da biblioteca local uma vez para ícones ✓ no Calendário/Hover
   api('/api/library').then((lib) => { if (!LOCAL_MEDIA_MAP.size) syncLocalMediaMap(lib.entries); }).catch(() => {});
+  history.scrollRestoration = 'manual';   // o roteador restaura depois de desenhar a tela
+  document.addEventListener('keydown', (e) => {
+    if (window.AiyoriUX.isPaletteShortcut(e, window.AiyoriUX.isEditable(e.target)) && openPalette()) e.preventDefault();
+  });
   window.addEventListener('hashchange', route);
   window.addEventListener('popstate', syncAppMode);
   route();
@@ -2100,7 +2258,7 @@ const AiyoriWhatsNew = (() => {
   }
 
   function open(ver) {
-    const displayVer = String(ver || currentHubVersion || '3.1.0').replace(/^v/i, '');
+    const displayVer = String(ver || currentHubVersion || '4.0.0').replace(/^v/i, '');
     const prev = document.getElementById('whats-new-modal');
     if (prev) prev.remove();
     const dlg = h('dialog', { id: 'whats-new-modal', class: 'glass whats-new-modal', 'aria-labelledby': 'wn-title' });

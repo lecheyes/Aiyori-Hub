@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| `3.x` | Yes (active) |
-| `< 3.0` | No |
+| `4.x` | Yes (active) |
+| `< 4.0` | No |
 
 Upgrade through the in-app updater or the latest release before reporting. See [docs/MIGRATION.md](docs/MIGRATION.md).
 

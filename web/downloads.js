@@ -96,10 +96,20 @@ function dlCard(it, refresh) {
   if (it.status === 'downloading' || it.status === 'metadata') acts.push(act(`❚❚ ${T('dl.pause')}`, 'pause'));
   if (['paused', 'interrupted'].includes(it.status)) acts.push(act(`▶ ${T('dl.resume')}`, 'resume'));
   if (['error', 'canceled'].includes(it.status)) acts.push(act(`↻ ${T('dl.retry')}`, 'resume'));
-  if (['metadata', 'choose', 'downloading', 'paused'].includes(it.status)) acts.push(act(`✕ ${T('common.cancel')}`, 'cancel'));
+  if (['metadata', 'choose', 'downloading', 'paused'].includes(it.status)) {
+    acts.push(h('button', { class: 'btn ghost', type: 'button', text: `✕ ${T('common.cancel')}`, onclick: async () => {
+      if (!window.confirm(T('dl.cancel_confirm'))) return;    // apaga os arquivos parciais
+      await dlAction(it.id, 'cancel');
+      refresh();
+    } }));
+  }
   if (!DL_ACTIVE.has(it.status)) {
-    acts.push(h('button', { class: 'btn ghost', type: 'button', text: T('a.remove'), onclick: async () => {
-      try { await api(`/api/downloads/${it.id}`, { method: 'DELETE' }); } catch (e) { toast(e.message, 'bad'); }
+    acts.push(h('button', { class: 'btn ghost', type: 'button', text: T('a.remove'), onclick: async (ev) => {
+      const card = ev.currentTarget.closest('.dl');
+      try {
+        await api(`/api/downloads/${it.id}`, { method: 'DELETE' });
+        await window.AiyoriMotion.removeItem(card);
+      } catch (e) { toast(e.message, 'bad'); }
       refresh();
     } }));
   }
@@ -332,10 +342,18 @@ async function viewDownloads(view) {
       h('div', { class: 'dl-head-acts' }, addBtn, openDirBtn, clear)),
     head, tabsEl, list);
   await refresh();
-  const timer = setInterval(() => {
+  pollWhileVisible(list, refresh);
+}
+
+// Consulta a cada 1,5 s só com a aba visível; ao voltar, atualiza na hora.
+function pollWhileVisible(list, refresh) {
+  const scope = window.AiyoriHub.viewScope;
+  const tick = () => {
     if (!list.isConnected) { clearInterval(timer); return; }
-    if (!document.querySelector('dialog[open]')) refresh();
-  }, 1500);
+    if (!document.hidden && !document.querySelector('dialog[open]')) refresh();
+  };
+  const timer = scope.interval(tick, 1500);
+  scope.on(document, 'visibilitychange', () => { if (list.isConnected) tick(); });
 }
 
 // ---------- provedores ----------

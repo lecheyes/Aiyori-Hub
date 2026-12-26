@@ -21,6 +21,7 @@ if str(ROOT) not in sys.path:
 
 from hub import config as cfgmod
 from hub import maintenance
+from hub.anilist import AniList, AniListRateLimitError
 from hub.anilist_sync import AniListSyncService
 from hub.db import Database, file_id
 from hub.server import create_app
@@ -350,3 +351,74 @@ def test_secret_redaction_backup_diagnostics_and_remote():
                 os.environ.pop("AIYORI_HUB_DATA", None)
             else:
                 os.environ["AIYORI_HUB_DATA"] = old
+
+
+def test_429_bloqueia_a_rede_e_serve_o_cache_vencido():
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        db = Database(Path(td) / "al.db")
+        state, calls = {"limited": False}, []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            calls.append(1)
+            if state["limited"]:
+                return httpx.Response(429, headers={"Retry-After": "30"}, text="Too Many Requests")
+            return httpx.Response(200, json={"data": {"Page": {"media": [{"id": 1, "title": {"romaji": "A"}}]}}})
+
+        async def scenario():
+            al = AniList(db, transport=httpx.MockTransport(handler))
+
+            async def drain():
+                await asyncio.gather(*list(al._bg_tasks), return_exceptions=True)
+
+            await al.trending()
+            db._exec("UPDATE anilist_cache SET fetched_at = 0")
+            state["limited"] = True
+            items, stale = await al.trending()          # SWR: o refresh em segundo plano leva o 429
+            await drain()
+            assert stale and items and al.rate_limit_left() > 0
+            before = len(calls)
+            items, stale = await al.trending()
+            await drain()
+            assert stale and items and len(calls) == before, "bloqueado: nada vai à rede"
+            try:
+                await al.search("sem cache nenhum")
+            except AniListRateLimitError as e:
+                assert 0 < e.retry_after <= 30 and "limite" in str(e)
+            else:
+                raise AssertionError("sem cache, o limite tem de virar erro claro")
+            assert len(calls) == before
+            al._blocked_until = time.monotonic() - 1    # passou o prazo: volta à rede
+            state["limited"] = False
+            await al.search("sem cache nenhum")
+            assert len(calls) == before + 1
+            await al.close()
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            db.close()
+
+
+def test_429_sem_cache_e_retry_after_com_teto_e_fallback():
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+        db = Database(Path(td) / "al.db")
+
+        async def blocked_for(header: str | None) -> float:
+            headers = {} if header is None else {"Retry-After": header}
+            al = AniList(db, transport=httpx.MockTransport(lambda r: httpx.Response(429, headers=headers)))
+            try:
+                await al.search("x")
+            except AniListRateLimitError:
+                return al.rate_limit_left()
+            finally:
+                await al.close()
+            raise AssertionError("429 tem de levantar AniListRateLimitError")
+
+        try:
+            assert 40 < asyncio.run(blocked_for("45")) <= 45
+            for header in (None, "amanha", "-5", "0", "nan"):
+                assert 55 < asyncio.run(blocked_for(header)) <= 60, header
+            assert 290 < asyncio.run(blocked_for("999999")) <= 300
+            assert 290 < asyncio.run(blocked_for("inf")) <= 300
+        finally:
+            db.close()

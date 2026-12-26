@@ -174,7 +174,7 @@
     try {
       const r = await api(`/api/media/${f.media_id}/episodes`);
       const item = r.items.find((x) => x.number === f.episode);
-      if (req === S.openReq && item && item.title) $('pl-sub').textContent = item.title;
+      if (req === S.openReq && item && item.title) { $('pl-sub').textContent = item.title; syncMediaSession(); }
     } catch { /* sem título: o cabeçalho continua válido */ }
   }
 
@@ -194,6 +194,7 @@
     clearAutoNextTimers(); dropAutoNext();
     if (window.AiyoriTTS) window.AiyoriTTS.stop();
     S.file = null; S.info = null;
+    media.clear();
     const vid = v(); dropMeta(); vid.pause(); vid.removeAttribute('src'); vid.load();
     hidePop(); $('pl-helpbox').hidden = true; look.closePanel(); closeCc(); menu.close(); closeQueue();
     bar.destroy();
@@ -359,7 +360,28 @@
     const q = queue(); const i = q.findIndex((e) => e.current);
     return q.slice(i + 1).find((e) => !e.watched) || q.slice(0, Math.max(i, 0)).find((e) => !e.watched) || null;
   }
+  // teclas de mídia do teclado/fones: título, capa e ações no sistema
+  const media = window.AiyoriUX.createMediaSession(navigator.mediaSession, window.MediaMetadata);
+  function syncMediaSession() {
+    if (!S.file || !S.info) return;
+    const f = S.info.file || {};
+    const o = S.info.origin || null;
+    const m = S.info.media || null;
+    const skip = (dir) => (d) => seekTo(playTime() + dir * ((d && d.seekOffset) || 10));
+    const jump = (delta) => (neighbor(delta) ? () => switchTo(neighbor(delta)) : null);
+    media.set({
+      title: S.title || f.name || '',
+      artist: [f.episode != null ? T('p.episode', { n: f.episode }) : '', $('pl-sub').textContent].filter(Boolean).join(' · '),
+      album: 'Aiyori Hub',
+      artwork: (o && o.poster) || (m && ((m.coverImage && (m.coverImage.extraLarge || m.coverImage.large)) || m.cover)) || '',
+    }, {
+      play: () => { v().play().catch(() => {}); }, pause: () => v().pause(),
+      seekbackward: skip(-1), seekforward: skip(1), previoustrack: jump(-1), nexttrack: jump(1),
+    });
+  }
+
   function syncEpisodeButtons() {
+    syncMediaSession();
     $('pl-prevep').disabled = !neighbor(-1);
     $('pl-nextep').disabled = !neighbor(1);
     $('pl-queuebtn').disabled = queue().length < 2;
@@ -1119,7 +1141,7 @@
     vid.addEventListener('volumechange', syncVolume);
     syncVolume();
     for (const ev of ['play', 'pause', 'emptied']) vid.addEventListener(ev, () => $('player').classList.toggle('playing', !vid.paused));
-    vid.addEventListener('play', () => { wake(); sendDiscordPresence('play'); });
+    vid.addEventListener('play', () => { wake(); sendDiscordPresence('play'); media.state('playing'); });
     vid.addEventListener('waiting', () => {
       if (!S.file || !S.cinema || !S.autoNext) return;
       if (!['throttled', 'full_speed'].includes(S.autoNext.state)) return;
@@ -1239,7 +1261,7 @@
     $('pl-full').addEventListener('click', fullscreen);
     vid.addEventListener('timeupdate', tick);
     vid.addEventListener('seeked', () => { clearShadowTimer(); S.shadowWaitCue = -1; tick(); sendDiscordPresence('seek'); if (S.cueChain) refreshCues(); else if (S.cueLoading) S.cueSeekPending = true; });
-    vid.addEventListener('pause', () => { saveProgress(); wake(); sendDiscordPresence('pause'); });
+    vid.addEventListener('pause', () => { saveProgress(); wake(); sendDiscordPresence('pause'); media.state('paused'); });
     vid.addEventListener('ended', onEnded);
     vid.addEventListener('error', () => {
       if (!S.file || !vid.getAttribute('src')) return;

@@ -11,8 +11,10 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
 
+import anyio
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
+from . import __version__
 from . import network as netmod
 
 ALLOWED_ACTIONS = frozenset({
@@ -38,6 +40,19 @@ ALLOWED_ACTIONS = frozenset({
 
 ALLOWED_EXT_PROVIDERS = frozenset({"gemini", "groq", "openrouter", "xai", "offline"})
 ALLOWED_TARGET_LANGS = frozenset({"pt-BR", "en", "es", "ja", "fr", "de", "it", "ko", "zh-CN", "ru"})
+
+# Protocolo do produtor: 1 = extensão sem `hello`; 2 = `hello` com capabilities.
+PROTOCOL_VERSION = 2
+ALLOWED_EXT_CLIENTS = frozenset({"aiyori-extension"})
+ALLOWED_EXT_FEATURES = frozenset({
+    "cues_sync", "subtitle_state", "rtc", "cr_catalog", "srs_sync",
+    "srs_incremental", "shared_glossary",
+})
+LEGACY_EXT_FEATURES = ("cues_sync", "subtitle_state", "rtc", "cr_catalog", "srs_sync")
+HUB_FEATURES: tuple[str, ...] = ()  # `srs_incremental`/`shared_glossary` entram aqui quando existirem
+MAX_CAPABILITY_ITEMS = 64
+_EXT_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$")
+SEND_TIMEOUT_S = 2.5
 _CR_GUID_RE = re.compile(r"^[A-Za-z0-9]{4,32}$")
 MAX_EXT_PROVIDERS = 16
 MAX_EXT_TRACKS = 32
@@ -77,6 +92,7 @@ MAX_TITLE_LEN = 300
 MAX_URL_LEN = 2000
 MAX_NOTICE_CODE_LEN = 64
 MAX_NOTICE_MSG_LEN = 500
+DETACH_TIMEOUT_S = 5.0
 MAX_WS_PAYLOAD_BYTES = 2 * 1024 * 1024
 MAX_CUES = 5000
 MAX_EPISODE_ID_LEN = 200
@@ -553,6 +569,48 @@ def _normalize_ext_state(msg: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _capability_list(raw: Any, allowed: frozenset[str], default: Any) -> list[str]:
+    """Interseção com a allowlist; ausente ou malformada cai no padrão do protocolo 1."""
+    if not isinstance(raw, list):
+        return sorted(default)
+    return sorted({item for item in raw[:MAX_CAPABILITY_ITEMS] if isinstance(item, str) and item in allowed})
+
+
+def _producer_info(hello: dict[str, Any] | None = None) -> dict[str, Any]:
+    msg = hello or {}
+    raw_caps = msg.get("capabilities")
+    caps = raw_caps if isinstance(raw_caps, dict) else {}
+    client = msg.get("client")
+    version = msg.get("version")
+    return {
+        "protocol": PROTOCOL_VERSION if hello else 1,
+        "client": client if isinstance(client, str) and client in ALLOWED_EXT_CLIENTS else "",
+        "version": version if isinstance(version, str) and _EXT_VERSION_RE.match(version) else "",
+        "capabilities": {
+            "actions": _capability_list(caps.get("actions"), ALLOWED_ACTIONS, ALLOWED_ACTIONS),
+            "providers": _capability_list(caps.get("providers"), ALLOWED_EXT_PROVIDERS, ALLOWED_EXT_PROVIDERS),
+            "target_langs": _capability_list(caps.get("target_langs"), ALLOWED_TARGET_LANGS, ALLOWED_TARGET_LANGS),
+            "features": _capability_list(caps.get("features"), ALLOWED_EXT_FEATURES, LEGACY_EXT_FEATURES),
+        },
+        "has_key": None,
+    }
+
+
+def _active_has_key(ext_state: dict[str, Any]) -> bool:
+    """Só um booleano: o provedor ativo está pronto (offline não precisa de chave)."""
+    active = ext_state.get("provider")
+    if active == "offline":
+        return True
+    return any(p["id"] == active and p["configured"] for p in ext_state.get("providers") or [])
+
+
+async def _close_quietly(ws: WebSocket) -> None:
+    try:
+        await asyncio.wait_for(ws.close(code=1011), SEND_TIMEOUT_S)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _extract_hostname(netloc: str) -> str:
     h = (netloc or "").strip().lower()
     if not h:
@@ -584,11 +642,19 @@ def _allowed_controller_origin(origin: str, allowed_host: Callable[[str], bool])
     return bool(parsed.netloc) and bool(allowed_host(parsed.netloc))
 
 
+async def _finish_detach(detach: Callable[[WebSocket], Any], ws: WebSocket) -> None:
+    """Conclui a desconexão mesmo com o handler cancelado: sem o shield, o cancelamento
+    interrompe o aviso ao outro lado (`rtc_leave`/`producer_disconnected`), que esperaria para sempre."""
+    with anyio.move_on_after(DETACH_TIMEOUT_S, shield=True):
+        await detach(ws)
+
+
 class RemoteBroker:
     """Coordena 1 produtor local (extensão) e N controladores autenticados em memória."""
 
     def __init__(self) -> None:
         self._producer: WebSocket | None = None
+        self._producer_info: dict[str, Any] = _producer_info()
         self._controllers_by_id: dict[str, WebSocket] = {}
         self._controller_ids: dict[WebSocket, str] = {}
         self._last_state: dict[str, Any] | None = None
@@ -604,6 +670,7 @@ class RemoteBroker:
         # Dispatch extensível (Fase 2: legendas; Fase 4: sinalização WebRTC)
         self._producer_handlers: dict[str, Callable[[WebSocket, dict[str, Any]], Any]] = {
             "ping": self._handle_ping,
+            "hello": self._handle_hello,
             "state_sync": self._handle_state_sync,
             "notice": self._handle_notice,
             "cues_sync": self._handle_cues_sync,
@@ -666,6 +733,8 @@ class RemoteBroker:
                 return False
             if self._producer is not None and self._producer is not ws:
                 old = self._producer
+            if self._producer is not ws:
+                self._producer_info = _producer_info()
             self._producer = ws
         if old is not None:
             try:
@@ -680,6 +749,7 @@ class RemoteBroker:
         async with self._lock:
             if self._producer is ws:
                 self._producer = None
+                self._producer_info = _producer_info()
                 self._last_state = None
                 self._ext_state = None
                 self._clear_subtitle_cache()
@@ -706,6 +776,7 @@ class RemoteBroker:
             self._controllers_by_id[cid] = ws
             self._controller_ids[ws] = cid
             has_producer = self._producer is not None
+            producer_info = dict(self._producer_info) if has_producer else None
             rtc_snap = dict(self._rtc_state) if has_producer else _default_rtc_state()
             state = dict(self._last_state) if self._last_state is not None else None
             sub_state = dict(self._subtitle_state) if self._subtitle_state is not None else None
@@ -726,6 +797,7 @@ class RemoteBroker:
                 "producerConnected": has_producer,
                 "streaming": bool(rtc_snap.get("streaming")),
                 "streamMeta": _stream_meta(rtc_snap),
+                "producer": producer_info,
             })
             sent_any = False
             if state is not None:
@@ -762,30 +834,27 @@ class RemoteBroker:
         if notify_producer and cid:
             await self.send_to_producer({"type": "rtc_leave", "controllerId": cid})
 
+    async def _send_or_drop(self, ws: WebSocket, payload: dict[str, Any]) -> bool:
+        """Envio com prazo: quem travar ou falhar é desconectado (um envio cancelado não é retomável)."""
+        try:
+            await asyncio.wait_for(ws.send_json(payload), SEND_TIMEOUT_S)
+            return True
+        except Exception:  # noqa: BLE001
+            await self.detach_controller(ws)
+            await _close_quietly(ws)
+            return False
+
     async def broadcast_controllers(self, payload: dict[str, Any]) -> None:
         async with self._lock:
-            targets = list(self._controllers_by_id.items())
-        dead: list[WebSocket] = []
-        for _cid, ctl in targets:
-            try:
-                await ctl.send_json(payload)
-            except Exception:  # noqa: BLE001
-                dead.append(ctl)
-        if dead:
-            for ctl in dead:
-                await self.detach_controller(ctl)
+            targets = list(self._controllers_by_id.values())
+        await asyncio.gather(*(self._send_or_drop(ctl, payload) for ctl in targets))
 
     async def send_to_controller(self, controller_id: str, payload: dict[str, Any]) -> bool:
         async with self._lock:
             ctl = self._controllers_by_id.get(controller_id)
         if ctl is None:
             return False
-        try:
-            await ctl.send_json(payload)
-            return True
-        except Exception:  # noqa: BLE001
-            await self.detach_controller(ctl)
-            return False
+        return await self._send_or_drop(ctl, payload)
 
     async def send_to_producer(self, payload: dict[str, Any]) -> bool:
         async with self._lock:
@@ -891,9 +960,21 @@ class RemoteBroker:
         if broadcast_payload is not None:
             await self.broadcast_controllers(broadcast_payload)
 
+    async def _reply_invalid(self, ws: WebSocket, msg: dict[str, Any]) -> None:
+        """Avisa quem enviou em vez de descartar em silêncio; devolve o `seq` quando houver."""
+        reply: dict[str, Any] = {"type": "notice", "code": "invalid_command", "message": ""}
+        seq = msg.get("seq")
+        if isinstance(seq, int) and not isinstance(seq, bool):
+            reply["seq"] = seq
+        try:
+            await ws.send_json(reply)
+        except Exception:  # noqa: BLE001
+            pass
+
     async def _handle_command(self, ws: WebSocket, msg: dict[str, Any]) -> None:
         cmd = _normalize_command(msg)
         if cmd is None:
+            await self._reply_invalid(ws, msg)
             return
         async with self._lock:
             cid = self._controller_ids.get(ws)
@@ -1000,6 +1081,15 @@ class RemoteBroker:
             return
         req = _normalize_cr_request(msg, cid)
         if req is None:
+            req_id = msg.get("reqId")
+            if isinstance(req_id, str) and 1 <= len(req_id) <= MAX_CR_REQ_ID_LEN:
+                try:
+                    await ws.send_json({"type": "cr_response", "controllerId": cid, "reqId": req_id,
+                                        "ok": False, "data": {}, "error": "invalid_request"})
+                except Exception:  # noqa: BLE001
+                    pass
+            else:
+                await self._reply_invalid(ws, msg)
             return
         sent = await self.send_to_producer(req)
         if not sent:
@@ -1031,7 +1121,35 @@ class RemoteBroker:
             if self._producer is not ws or self._closed:
                 return
             self._ext_state = normalized
+            has_key = _active_has_key(normalized)
+            key_changed = self._producer_info["has_key"] is not has_key
+            if key_changed:
+                self._producer_info = {**self._producer_info, "has_key": has_key}
+            info = dict(self._producer_info)
         await self.broadcast_controllers(normalized)
+        if key_changed:
+            await self.broadcast_controllers({"type": "producer_capabilities", **info})
+
+    async def _handle_hello(self, ws: WebSocket, msg: dict[str, Any]) -> None:
+        proto = msg.get("protocol")
+        if isinstance(proto, bool) or not isinstance(proto, int) or proto < PROTOCOL_VERSION:
+            return
+        info = _producer_info(msg)
+        async with self._lock:
+            if self._producer is not ws or self._closed:
+                return
+            info["has_key"] = self._producer_info["has_key"]
+            self._producer_info = info
+        try:
+            await asyncio.wait_for(ws.send_json({
+                "type": "hello_ack",
+                "protocol": PROTOCOL_VERSION,
+                "hub_version": __version__,
+                "features": list(HUB_FEATURES),
+            }), SEND_TIMEOUT_S)
+        except Exception:  # noqa: BLE001
+            return
+        await self.broadcast_controllers({"type": "producer_capabilities", **info})
 
     async def handle_producer_message(self, ws: WebSocket, data: dict[str, Any]) -> None:
         handler = self._producer_handlers.get(str(data.get("type") or ""))
@@ -1050,6 +1168,7 @@ class RemoteBroker:
             ctls = list(self._controllers_by_id.values())
             was_streaming = bool(self._rtc_state.get("streaming"))
             self._producer = None
+            self._producer_info = _producer_info()
             self._controllers_by_id.clear()
             self._controller_ids.clear()
             self._last_state = None
@@ -1120,13 +1239,13 @@ def register(
 
         await ws.accept()
         if role == "producer":
-            if not await broker.attach_producer(ws):
-                try:
-                    await ws.close(code=1001)
-                except Exception:  # noqa: BLE001
-                    pass
-                return
             try:
+                if not await broker.attach_producer(ws):
+                    try:
+                        await ws.close(code=1001)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    return
                 while True:
                     raw = await ws.receive_text()
                     if len(raw) > MAX_WS_PAYLOAD_BYTES or len(raw.encode("utf-8")) > MAX_WS_PAYLOAD_BYTES:
@@ -1141,15 +1260,15 @@ def register(
             except (WebSocketDisconnect, RuntimeError):
                 pass
             finally:
-                await broker.detach_producer(ws)
+                await _finish_detach(broker.detach_producer, ws)
         else:
-            if not await broker.attach_controller(ws):
-                try:
-                    await ws.close(code=1001)
-                except Exception:  # noqa: BLE001
-                    pass
-                return
             try:
+                if not await broker.attach_controller(ws):
+                    try:
+                        await ws.close(code=1001)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    return
                 while True:
                     raw = await ws.receive_text()
                     if len(raw) > MAX_WS_PAYLOAD_BYTES or len(raw.encode("utf-8")) > MAX_WS_PAYLOAD_BYTES:
@@ -1164,6 +1283,6 @@ def register(
             except (WebSocketDisconnect, RuntimeError):
                 pass
             finally:
-                await broker.detach_controller(ws)
+                await _finish_detach(broker.detach_controller, ws)
 
     return broker

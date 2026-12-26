@@ -4,6 +4,39 @@ All notable changes to **Aiyori Hub** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.0] - 2026-12-26
+
+### Added
+- **Command palette:** press `Ctrl+K` or `/` for a keyboard-driven palette that follows the Anime/Cinema mode.
+- **System media controls:** title, cover and playback actions are exposed to the operating system's media keys.
+- **Library upkeep:** the library is rescanned on startup and when its folders change (not in headless mode), and local cards show how many episodes are left to watch.
+- **Spoiler-safe episode lists:** an option to blur episodes you have not watched.
+- **Local Torznab indexers:** Prowlarr or Jackett on `127.0.0.1`/`localhost` can be installed from Plugins by ticking the local service option.
+- **Remote Control protocol v2:** capability handshake and several controllers connected at the same time.
+- Restored scroll position on back/forward, popover menus for every dropdown and new micro-animations.
+
+### Changed
+- The legacy `.bat` launchers and the Python tray app were removed; use the desktop installer, Docker or `python -m hub.server`.
+- AniList rate limits are honored (`Retry-After`), with cached data served while blocked.
+- Fewer requests while the app is idle or polling, and SRS cards are synced in batches.
+- A crashed backend is restarted once automatically; if it fails again, the error is shown.
+- Cancelling a download asks for confirmation.
+- Larger touch targets for carousel indicators and a shorter search placeholder on phones.
+
+### Fixed
+- Remote Control no longer freezes after a reconnect or leaves the other side waiting after a disconnect.
+- Cancelling a download could leave it marked as interrupted; the emptied download folder is now removed.
+- Edits made with **Edit JSON** in Plugins were not saved.
+- HTML entities shown literally in Cinema titles and synopses.
+- A torrent stream at 0% now reads "Searching for peers" instead of looking stuck.
+- Untranslated season and manga labels, raw byte counts in **Test search**, and sheets closing abruptly.
+- Stability of adaptive streaming cleanup, the external mpv player, local database maintenance and app shutdown.
+- The desktop shell only reuses port `18770` when the service there is Aiyori Hub.
+
+### Upgrade Notes
+- In-place upgrade from `v3.x` through the built-in updater; data and settings are preserved.
+- Use `Aiyori Extension v2.3.0` for the Remote Control protocol v2.
+
 ## [3.1.0] - 2026-12-23
 
 ### Added

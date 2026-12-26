@@ -21,7 +21,7 @@ import httpx
 from .httpclient import async_client
 from .providers.base import BaseProvider, check_url
 from .providers.drivers import DRIVERS, JSON_FIELDS
-from .providers.registry import MASK, ProviderRegistry, fill_query, slug
+from .providers.registry import MASK, ProviderRegistry, _is_loopback, fill_query, slug
 from .stremio import (
     CINEMETA_MANIFEST,
     CINEMETA_URL,
@@ -73,7 +73,7 @@ BUILTIN_CATALOG: tuple[dict, ...] = (
         "adapter": "rss_nyaa",
         "base_url": "https://feed.example",
         "search_template": "https://feed.example/rss?q={query}",
-        "categories": "1_2",
+        "categories": "",
         "nsfw": False,
         "description": "Declarative RSS/XML template for anime indexers.",
         "tags": ["rss", "anime"],
@@ -680,7 +680,7 @@ class PluginManager:
                 "id": pid,
                 "name": str(p.get("name") or pid)[:80],
                 "version": "1.0.0",
-                "description": "",
+                "description": str(p.get("description") or "")[:300],
                 "kind": "anime_indexer",
                 "scope": "anime",
                 "adapter": adapter,
@@ -715,7 +715,9 @@ class PluginManager:
                 })
                 existing[pid] = saved
             elif (cur.get("manifest") or {}).get("legacy_provider"):
-                if bool(cur["enabled"]) != bool(p.get("enabled", True)) or cur["name"] != manifest["name"]:
+                manifest["description"] = manifest["description"] or str(cur["manifest"].get("description") or "")
+                if (bool(cur["enabled"]) != bool(p.get("enabled", True)) or cur["name"] != manifest["name"]
+                        or str(cur["manifest"].get("description") or "") != manifest["description"]):
                     saved = self.db.plugin_upsert({
                         **cur,
                         "name": manifest["name"],
@@ -839,6 +841,7 @@ class PluginManager:
         scope: str | None = None,
         apikey: str = "",
         headers: dict | None = None,
+        local: bool = False,
     ) -> tuple[dict, bool]:
         self.sync_legacy()
         registry_url = ""
@@ -872,11 +875,19 @@ class PluginManager:
         else:
             raise PluginError("informe catalog_id, manifest_url ou manifest")
 
+        # Serviço local só para manifesto digitado pelo usuário (nunca URL/catálogo remoto) e só em loopback.
+        allow_local = bool(local) and not catalog_id and not manifest_url
+        if allow_local:
+            urls = [str(raw.get(k) or "").strip() for k in ("search_template", "url", "base_url", "site_url")]
+            if any(u and not _is_loopback(u) for u in urls):
+                raise PluginError("URL bloqueada: serviço local aceita apenas 127.0.0.1 ou localhost")
+            raw = {**raw, "local": True}
+
         validated = detect_and_validate_manifest(
             raw,
             manifest_url=final_url,
             scope_override=effective_scope,
-            allow_local=False,
+            allow_local=allow_local,
             apikey=apikey,
             headers=headers,
         )
@@ -1103,6 +1114,7 @@ class PluginManager:
                 "name": validated["name"],
                 "url": str(validated.get("search_template") or validated.get("base_url") or ""),
                 "categories": str(validated.get("categories") or ""),
+                "description": validated["description"],
                 "apikey": eff_apikey,
             }, update=True)
         saved = self.db.plugin_upsert({

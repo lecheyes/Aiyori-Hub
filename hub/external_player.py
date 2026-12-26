@@ -5,7 +5,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import threading
 import time
 import uuid
@@ -201,6 +200,46 @@ def parse_mpv_ipc_response(raw_line: str) -> float | None:
     return None
 
 
+MPV_IPC_TIMEOUT = 1.5  # segundos por consulta (conectar já é imediato)
+
+
+def _mpv_ipc_reply(pipe_path: str, payload: bytes, timeout: float = 0.0) -> str:
+    """Envia `payload` ao named pipe do MPV e devolve a linha de resposta ("" se não vier a tempo).
+
+    E/S sobreposta: um MPV travado não prende a thread nem na escrita nem na leitura.
+    """
+    import _winapi
+
+    deadline = time.monotonic() + (timeout or MPV_IPC_TIMEOUT)
+
+    def finish(ov) -> int:
+        wait_ms = max(0, int((deadline - time.monotonic()) * 1000))
+        if _winapi.WaitForMultipleObjects([ov.event], False, wait_ms) != _winapi.WAIT_OBJECT_0:
+            ov.cancel()
+            ov.GetOverlappedResult(True)  # só libera o buffer depois do cancelamento
+            raise TimeoutError("pipe do mpv sem resposta")
+        return ov.GetOverlappedResult(True)[0]
+
+    handle = _winapi.CreateFile(pipe_path, _winapi.GENERIC_READ | _winapi.GENERIC_WRITE, 0, _winapi.NULL,
+                                _winapi.OPEN_EXISTING, _winapi.FILE_FLAG_OVERLAPPED, _winapi.NULL)
+    try:
+        finish(_winapi.WriteFile(handle, payload, overlapped=True)[0])
+        buf = b""
+        while len(buf) < 65536:
+            ov = _winapi.ReadFile(handle, 4096, overlapped=True)[0]
+            size = finish(ov)
+            if not size:
+                break
+            buf += ov.getbuffer()[:size]
+            *lines, buf = buf.split(b"\n")
+            for line in lines:
+                if b'"event"' not in line:  # o MPV intercala eventos com as respostas
+                    return line.decode("utf-8", "replace")
+        return ""
+    finally:
+        _winapi.CloseHandle(handle)
+
+
 class ExternalPlayerManager:
     """Lança player externo sem console extra e sincroniza progresso do MPV via JSON IPC."""
 
@@ -241,6 +280,7 @@ class ExternalPlayerManager:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            **platform_os.subprocess_kwargs(),
         )
         with self._lock:
             self._proc = proc
@@ -262,25 +302,19 @@ class ExternalPlayerManager:
     def _query_mpv_pipe(self, pipe_path: str, prop: str) -> float | None:
         payload = (json.dumps({"command": ["get_property", prop]}) + "\n").encode("utf-8")
         try:
-            with open(pipe_path, "r+b", buffering=0) as fh:
-                fh.write(payload)
-                line = fh.readline().decode("utf-8", "replace")
-                return parse_mpv_ipc_response(line)
+            return parse_mpv_ipc_response(_mpv_ipc_reply(pipe_path, payload))
         except OSError:
             return None
 
     def _query_mpv_bool(self, pipe_path: str, prop: str) -> bool | None:
         payload = (json.dumps({"command": ["get_property", prop]}) + "\n").encode("utf-8")
         try:
-            with open(pipe_path, "r+b", buffering=0) as fh:
-                fh.write(payload)
-                line = fh.readline().decode("utf-8", "replace")
-                data = json.loads(line)
-                if isinstance(data, dict) and data.get("error") == "success" and isinstance(data.get("data"), bool):
-                    return data["data"]
-                return None
+            data = json.loads(_mpv_ipc_reply(pipe_path, payload))
         except (OSError, ValueError):
             return None
+        if isinstance(data, dict) and data.get("error") == "success" and isinstance(data.get("data"), bool):
+            return data["data"]
+        return None
 
     def _watch(self, proc: subprocess.Popen, fid: str, kind: str, ipc_pipe: str,
                media_info: dict | None = None) -> None:

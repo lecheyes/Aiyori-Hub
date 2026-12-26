@@ -182,14 +182,14 @@ class AniListSyncService:
                 ) as client:
                     resp = await client.post(ENDPOINT, json=payload, headers=self._headers(tok))
             else:
-                client = async_client()
-                resp = await client.post(
-                    ENDPOINT,
-                    json=payload,
-                    headers=self._headers(tok),
-                    timeout=self._timeout,
-                    follow_redirects=False,
-                )
+                async with async_client() as client:
+                    resp = await client.post(
+                        ENDPOINT,
+                        json=payload,
+                        headers=self._headers(tok),
+                        timeout=self._timeout,
+                        follow_redirects=False,
+                    )
         except httpx.HTTPError as e:
             raise AniListSyncError(_redact_token(f"falha de rede: {e.__class__.__name__}", tok)) from e
 

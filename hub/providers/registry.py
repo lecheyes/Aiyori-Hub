@@ -109,6 +109,10 @@ def validate_profile(raw: dict, prev: dict | None = None) -> dict:
     out = {"id": pid, "name": name, "driver": driver, "url": url, "enabled": bool(raw.get("enabled", True)),
            "local": local, "site_url": site,
            "filter_local": bool(raw.get("filter_local", (prev or {}).get("filter_local", False)))}
+    description = str(raw.get("description") if raw.get("description") is not None
+                      else (prev or {}).get("description", "")).strip()[:300]
+    if description:
+        out["description"] = description
     if driver == "torznab":
         key = raw.get("apikey")
         if key is None or key == MASK or (isinstance(key, str) and "•" in key):

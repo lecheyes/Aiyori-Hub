@@ -494,7 +494,7 @@
     if (arg1 === 'library') return viewCinemaLibrary(view);
     if (arg1 === 'addons') {
       const qs = queryParams && queryParams.toString() ? `?${queryParams.toString()}` : '';
-      try { history.replaceState(null, '', `#/movies/plugins${qs}`); } catch { location.hash = `#/movies/plugins${qs}`; }
+      try { history.replaceState(history.state, '', `#/movies/plugins${qs}`); } catch { location.hash = `#/movies/plugins${qs}`; }
       if (window.AiyoriPlugins) return window.AiyoriPlugins.view(view, { mode: 'cinema', queryParams });
     }
     if (arg1 === 'plugins' && window.AiyoriPlugins) return window.AiyoriPlugins.view(view, { mode: 'cinema', queryParams });

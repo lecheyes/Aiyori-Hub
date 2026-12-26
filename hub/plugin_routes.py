@@ -30,6 +30,7 @@ def register(app: FastAPI, *, manager: PluginManager, require_loopback) -> None:
                 scope=str(body.get("scope") or "").strip() or None,
                 apikey=str(body.get("apikey") or "").strip(),
                 headers=body.get("headers") if isinstance(body.get("headers"), dict) else None,
+                local=body.get("local") is True,
             )
         except KeyError:
             raise HTTPException(404, "item do catálogo não encontrado") from None

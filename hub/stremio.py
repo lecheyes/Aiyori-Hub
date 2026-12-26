@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html
 import re
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -160,7 +161,7 @@ def _year(v) -> int | None:
 
 
 def _text(v, limit: int = 300) -> str:
-    return str(v or "")[:limit] if isinstance(v, (str, int, float)) else ""
+    return html.unescape(str(v or ""))[:limit] if isinstance(v, (str, int, float)) else ""
 
 
 def _names(v, limit: int = 8) -> list[str]:

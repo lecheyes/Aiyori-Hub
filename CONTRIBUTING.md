@@ -60,7 +60,7 @@ cargo check
 cargo test
 ```
 
-CI (`.github/workflows/ci.yml`) runs the JS and Python suites on `windows-latest` and `ubuntu-latest`, plus a `tauri-rust` job on Windows.
+CI (`.github/workflows/ci.yml`) runs the JS and Python suites on `windows-latest` and `ubuntu-latest`, plus a `tauri-rust` job on both.
 
 ## Pull Request Flow
 

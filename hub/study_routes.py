@@ -396,7 +396,7 @@ def register(
             raise HTTPException(503, f"Explicação indisponível: {e}") from e
 
     @app.get("/api/vocab")
-    async def vocab_list():
+    def vocab_list():   # def: o SQLite roda no threadpool, fora do event loop
         return {"items": db.vocab_list()}
 
     @app.post("/api/vocab")
@@ -406,13 +406,13 @@ def register(
         return {"ok": True, "item": db.vocab_save(body), "saved_to": "hub"}
 
     @app.get("/api/vocab/due")
-    async def vocab_due(limit: int = 100):
+    def vocab_due(limit: int = 100):
         items, total = db.vocab_due(limit)
         stats = db.vocab_stats()
         return {"items": items, "count": total, "reviewed_today": stats["reviewed_today"], "stats": stats}
 
     @app.get("/api/vocab/stats")
-    async def vocab_stats():
+    def vocab_stats():
         return db.vocab_stats()
 
     @app.get("/api/vocab/export")

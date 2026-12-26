@@ -290,8 +290,10 @@
         if (st.state === 'error') throw new Error(window.tErr(st.error_code || st.error));
         const spd = st.download_speed || st.speed || 0;
         const peers = st.peers || 0;
-        if (st.state === 'connecting' || st.state === 'starting') {
-          status.textContent = T('movies.connecting_peers', { peers });
+        const seeking = st.state === 'connecting' || st.state === 'starting'
+          || (st.engine === 'aria2' && !spd && Math.floor(st.percent || 0) === 0);
+        if (seeking) {
+          status.textContent = peers > 0 ? T('movies.searching_peers_n', { peers }) : T('movies.searching_peers');
         } else {
           status.textContent = T('movies.buffering_detail', {
             pct: Math.floor(st.percent || 0),
@@ -793,7 +795,7 @@
       clear.classList.toggle('active', any);
       const p = new URLSearchParams();
       for (const [k, v] of [['type', typeSel.value], ['catalog', catSel.value], ['genre', genreSel.value], ['year', yearSel.value]]) if (v) p.set(k, v);
-      if (view.isConnected) history.replaceState(null, '', `#/movies/discover?${p}`);
+      if (view.isConnected) history.replaceState(history.state, '', `#/movies/discover?${p}`);
     };
 
     const { signal } = H().viewScope;

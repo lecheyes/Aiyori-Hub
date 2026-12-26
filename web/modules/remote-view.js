@@ -307,6 +307,20 @@
     }
   }
 
+  // Sem informação do produtor (ou Hub antigo) nada é escondido.
+  function supportsCap(info, kind, value) {
+    const list = info && info.capabilities && info.capabilities[kind];
+    return !Array.isArray(list) || list.includes(value);
+  }
+
+  function compatNotices(info) {
+    const keys = [];
+    if (!info) return keys;
+    if (Number(info.protocol) < 2) keys.push('rem.ext_compat_legacy');
+    if (info.has_key === false) keys.push('rem.ext_compat_no_key');
+    return keys;
+  }
+
   function clamp(n, lo, hi) {
     if (!Number.isFinite(n)) return lo;
     return Math.max(lo, Math.min(hi, n));
@@ -635,11 +649,11 @@
     }, fsPlayIco);
     const fsSkipLabelEl = h('span', { text: T('rem.skip_intro') });
     const fsSkipBtn = h('button', {
-      class: 'rm-fs-btn rm-fs-skip', type: 'button', hidden: true,
+      class: 'rm-fs-btn rm-fs-skip', type: 'button', hidden: true, 'data-cap': 'skip_intro',
       onclick: (e) => { e.stopPropagation(); sendCommand('skip_intro', null); },
     }, ICONS.skip(), fsSkipLabelEl);
     const fsNextEpBtn = h('button', {
-      class: 'rm-fs-btn rm-fs-skip', type: 'button', disabled: true,
+      class: 'rm-fs-btn rm-fs-skip', type: 'button', disabled: true, 'data-cap': 'next_episode',
       onclick: (e) => { e.stopPropagation(); sendCommand('next_episode', null); },
     }, ICONS.nextEp(), h('span', { text: T('rem.next_episode') }));
     const fsExplainBtn = h('button', {
@@ -934,11 +948,11 @@
 
     const skipLabelEl = h('span', { text: T('rem.skip_intro') });
     const skipBtn = h('button', {
-      class: 'rm-skip-btn', type: 'button', hidden: true,
+      class: 'rm-skip-btn', type: 'button', hidden: true, 'data-cap': 'skip_intro',
       onclick: () => sendCommand('skip_intro', null),
     }, ICONS.skip(), skipLabelEl);
     const nextEpBtn = h('button', {
-      class: 'rm-skip-btn', type: 'button', disabled: true,
+      class: 'rm-skip-btn', type: 'button', disabled: true, 'data-cap': 'next_episode',
       onclick: () => sendCommand('next_episode', null),
     }, ICONS.nextEp(), h('span', { text: T('rem.next_episode') }));
 
@@ -969,7 +983,7 @@
       text: `${spd}x`,
       onclick: () => sendCommand('set_rate', spd),
     }));
-    const speedGroup = h('div', { class: 'rm-section' },
+    const speedGroup = h('div', { class: 'rm-section', 'data-cap': 'set_rate' },
       h('span', { class: 'rm-label', text: T('rem.speed') }),
       h('div', { class: 'rm-speeds', role: 'group', 'aria-label': T('rem.speed') }, speedButtons),
     );
@@ -977,12 +991,12 @@
     const volIconOn = ICONS.vol();
     const volIconOff = ICONS.mute();
     const muteBtn = h('button', {
-      class: 'rm-mute-btn', type: 'button',
+      class: 'rm-mute-btn', type: 'button', 'data-cap': 'toggle_mute',
       'aria-label': T('rem.mute'), title: T('rem.mute'),
       onclick: () => sendCommand('toggle_mute', null),
     }, volIconOn);
     const volRange = h('input', {
-      class: 'rm-vol-range', type: 'range', min: '0', max: '1', step: '0.05', value: '1',
+      class: 'rm-vol-range', type: 'range', min: '0', max: '1', step: '0.05', value: '1', 'data-cap': 'set_volume',
       'aria-label': T('rem.volume'),
     });
     const volPct = h('span', { class: 'rm-vol-pct', text: '100%' });
@@ -1008,6 +1022,8 @@
       srsSync: { lastSyncAt: 0, total: 0, status: 'idle' },
       lastSeenSyncAt: 0,
     };
+    let producerInfo = null;
+    const extCompatEl = h('div', { class: 'rm-ext-compat', role: 'status', hidden: true });
     const extErrDot = h('span', { class: 'rm-ext-dot', hidden: true, 'aria-hidden': 'true' });
     const extToggleBtn = h('button', {
       class: 'rm-ext-toggle', type: 'button', 'aria-expanded': 'false',
@@ -1022,7 +1038,7 @@
       extAlertDetailEl,
       h('div', { class: 'rm-ext-alert-actions' },
         h('button', {
-          class: 'rm-ext-act-btn primary', type: 'button',
+          class: 'rm-ext-act-btn primary', type: 'button', 'data-cap': 'retranslate',
           onclick: () => {
             sendCommand('retranslate', null);
             showNotice('retranslating', T('rem.ext_retranslating'));
@@ -1092,32 +1108,32 @@
         }, ICONS.close()),
       ),
       h('div', { class: 'rm-ext-badges' }, extKeepaliveBadge, extCacheBadge, extSrsBadge),
-      h('label', { class: 'rm-ext-field' },
+      h('label', { class: 'rm-ext-field', 'data-cap': 'set_provider' },
         h('span', { class: 'rm-ext-label', text: T('rem.ext_provider') }),
         extProviderSel,
       ),
-      h('label', { class: 'rm-ext-field' },
+      h('label', { class: 'rm-ext-field', 'data-cap': 'switch_audio_version' },
         h('span', { class: 'rm-ext-label', text: T('rem.ext_audio') }),
         extAudioSel,
       ),
-      h('label', { class: 'rm-ext-field' },
+      h('label', { class: 'rm-ext-field', 'data-cap': 'select_track' },
         h('span', { class: 'rm-ext-label', text: T('rem.ext_tracks') }),
         extTrackSel,
       ),
-      h('label', { class: 'rm-ext-field' },
+      h('label', { class: 'rm-ext-field', 'data-cap': 'set_target_lang' },
         h('span', { class: 'rm-ext-label', text: T('rem.ext_target_lang') }),
         extTargetLangSel,
       ),
       h('div', { class: 'rm-ext-actions' },
         h('button', {
-          class: 'rm-ext-act-btn primary', type: 'button',
+          class: 'rm-ext-act-btn primary', type: 'button', 'data-cap': 'retranslate',
           onclick: () => {
             sendCommand('retranslate', null);
             showNotice('retranslating', T('rem.ext_retranslating'));
           },
         }, ICONS.refresh(), h('span', { text: T('rem.ext_retranslate') })),
         h('button', {
-          class: 'rm-ext-act-btn', type: 'button',
+          class: 'rm-ext-act-btn', type: 'button', 'data-cap': 'clear_sub_cache',
           onclick: () => {
             sendCommand('clear_sub_cache', null);
             showNotice('cache_cleared', T('rem.ext_cache_cleared'));
@@ -1125,7 +1141,7 @@
         }, ICONS.close(), h('span', { text: T('rem.ext_clear_cache') })),
       ),
       h('button', {
-        class: 'rm-ext-act-btn rm-ext-sync-btn', type: 'button',
+        class: 'rm-ext-act-btn rm-ext-sync-btn', type: 'button', 'data-cap': 'sync_srs',
         onclick: () => {
           sendCommand('sync_srs', null);
           showNotice('syncing_srs', T('rem.ext_syncing_notice'));
@@ -1296,6 +1312,7 @@
       header,
       tabsBar,
       noticeEl,
+      extCompatEl,
       extAlertEl,
       extDrawer,
       controlPane,
@@ -1315,6 +1332,7 @@
       if (code === 'autoplay_blocked') text = T('rem.notice_autoplay');
       else if (code === 'producer_offline') text = T('rem.notice_offline');
       else if (code === 'producer_disconnected') text = T('rem.notice_disconnected');
+      else if (code === 'invalid_command') text = T('rem.notice_invalid');
       else if (code === 'next_episode_unavailable') text = T('rem.notice_next_ep_unavailable');
       else if (code === 'provider_fallback') text = T('rem.notice_provider_fallback', { detail: String(message || '').trim() });
       else if (typeof message === 'string' && message.trim()) text = message.trim();
@@ -2060,6 +2078,22 @@
       extToggleBtn.setAttribute('aria-expanded', String(ext.open));
     }
 
+    function applyCapabilities(info) {
+      producerInfo = info && typeof info === 'object' ? info : null;
+      for (const el of view.querySelectorAll('[data-cap]')) {
+        el.classList.toggle('rm-unsupported', !supportsCap(producerInfo, 'actions', el.dataset.cap));
+      }
+      for (const opt of extTargetLangSel.options) {
+        const off = !supportsCap(producerInfo, 'target_langs', opt.value);
+        opt.hidden = off;
+        opt.disabled = off;
+      }
+      const notices = compatNotices(producerInfo).map((key) => h('p', { text: T(key) }));
+      put(extCompatEl, ...notices);
+      extCompatEl.hidden = notices.length === 0;
+      renderExtUi();
+    }
+
     function renderExtUi() {
       extKeepaliveBadge.textContent = T(ext.keepalive ? 'rem.ext_keepalive_on' : 'rem.ext_keepalive_off');
       extKeepaliveBadge.classList.toggle('is-ok', ext.keepalive);
@@ -2094,7 +2128,7 @@
       }
 
       if (document.activeElement !== extProviderSel) {
-        const provOpts = ext.providers.map((p) => {
+        const provOpts = ext.providers.filter((p) => supportsCap(producerInfo, 'providers', p.id)).map((p) => {
           const suffix = p.id === 'offline' ? '' : ` (${T(p.configured ? 'rem.ext_configured' : 'rem.ext_unconfigured')})`;
           const opt = h('option', { value: p.id, text: `${p.label}${suffix}` });
           if (p.id === ext.provider) opt.selected = true;
@@ -2720,7 +2754,12 @@
       renderSubtitleStage(false);
     }
 
+    // Só estas voltam confirmadas em `lastCommandSeq`; esperar pelas outras congelava o progresso.
+    const VIDEO_ACTIONS = new Set(['play', 'pause', 'toggle', 'seek', 'seek_relative', 'set_rate',
+      'set_volume', 'toggle_mute', 'skip_intro', 'next_episode']);
+
     function sendCommand(action, value, opts = {}) {
+      if (!supportsCap(producerInfo, 'actions', action)) return;
       if (!opts.fromStudy && (action === 'play' || action === 'pause' || action === 'toggle')) {
         pausedByStudy = false;
       }
@@ -2729,8 +2768,10 @@
         shadowNotice = false;
       }
       seq += 1;
-      lastSentSeq = seq;
-      lastSentAt = performance.now();
+      if (VIDEO_ACTIONS.has(action)) {
+        lastSentSeq = seq;
+        lastSentAt = performance.now();
+      }
       applyOptimistic(action, value);
       sendRaw({ type: 'command', seq, action, value });
     }
@@ -3152,6 +3193,7 @@
     function handleWelcome(msg) {
       if (typeof msg.controllerId === 'string') rtc.controllerId = msg.controllerId;
       if (msg.producerConnected === true) markProducerOnline();
+      applyCapabilities(msg.producer);
       const meta = (msg.streamMeta && typeof msg.streamMeta === 'object') ? msg.streamMeta : {};
       rtc.streaming = Boolean(msg.streaming);
       rtc.width = Number(meta.width) || 0;
@@ -3249,6 +3291,10 @@
         handleCrResponse(msg);
         return;
       }
+      if (msg.type === 'producer_capabilities') {
+        applyCapabilities(msg);
+        return;
+      }
       if (msg.type === 'ext_state') {
         handleExtState(msg);
         return;
@@ -3267,6 +3313,7 @@
       }
       if (msg.type === 'notice') {
         const code = String(msg.code || '');
+        if (code === 'invalid_command' && msg.seq === lastSentSeq) lastSentSeq = 0;
         if (code === 'producer_offline' || code === 'producer_disconnected') {
           state.hasProducer = false;
           state.playing = false;
@@ -3284,7 +3331,7 @@
           ext.audioLocale = '';
           ext.cacheHit = false;
           ext.lastError = null;
-          renderExtUi();
+          applyCapabilities(null);
           renderMeta();
           clearSubtitleState();
         }
@@ -3493,5 +3540,5 @@
     rafId = requestAnimationFrame(tick);
   }
 
-  window.AiyoriRemote = { view: viewRemote };
+  window.AiyoriRemote = { view: viewRemote, supportsCap, compatNotices };
 })();

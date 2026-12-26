@@ -271,6 +271,9 @@
     const autoSkip = h('input', { id: 'cfg-auto-skip', type: 'checkbox' });
     autoSkip.checked = (cfg.is_local ? cfg.player : window.AiyoriPrefs.get()).skip_mode === 'auto';
     autoSkip.addEventListener('change', () => window.AiyoriPrefs.set({ skip_mode: autoSkip.checked ? 'auto' : 'button' }));
+    const spoilers = h('input', { id: 'cfg-hide-spoilers', type: 'checkbox' });
+    spoilers.checked = !!(cfg.is_local ? cfg.player : window.AiyoriPrefs.get()).hide_episode_spoilers;
+    spoilers.addEventListener('change', () => window.AiyoriPrefs.set({ hide_episode_spoilers: spoilers.checked }));
     const tabs = settingsTabs([
       ['appearance', 'set.tab.appearance', [uiLanguagePanel(), appearancePanel,
         cfg.is_local ? panel(T('set.welcome'), h('p', { class: 'muted', text: T('set.welcome_d') }),
@@ -279,7 +282,9 @@
         panel(T('set.playback'), h('label', { class: 'inline' }, prewarm, h('span', { text: T('set.prewarm_next') })),
           h('small', { class: 'muted', text: T('set.prewarm_next_d') }),
           h('label', { class: 'inline' }, autoSkip, h('span', { text: T('set.auto_skip') })),
-          h('small', { class: 'muted', text: T('set.auto_skip_d') })), extPl.el, tts.el,
+          h('small', { class: 'muted', text: T('set.auto_skip_d') }),
+          h('label', { class: 'inline' }, spoilers, h('span', { text: T('set.hide_spoilers') })),
+          h('small', { class: 'muted', text: T('set.hide_spoilers_d') })), extPl.el, tts.el,
         panel(T('set.study'), field(T('set.translate_to'), target, T('set.translate_to_help'))), subs.el]],
       ['engine', 'set.tab.engine', [ai.el]],
       ['library', 'set.tab.library', [panel(T('set.library'), field(T('set.paths'), paths, T('set.paths_help'))),

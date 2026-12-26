@@ -26,6 +26,8 @@ Local-first desktop hub for watching anime, movies, and series with dual subtitl
 
 ## Key Features
 
+**New in v4.0:** command palette (`Ctrl+K` or `/`), system media keys, automatic library rescans with unwatched counts and spoiler blur, Remote Control protocol v2 with multiple controllers, and opt-in local Torznab indexers. See the [Changelog](CHANGELOG.md).
+
 - **Desktop App (Tauri v2 + Python sidecar) & Headless Docker:** Cross-platform desktop builds (Windows NSIS, Linux `.AppImage`/`.deb`, macOS `.dmg`/`.app.tar.gz`) with native system tray, managed sidecar lifecycle (`--onedir`), subtle header update indicator, automatic *What's New* modal, in-app one-click signed auto-updater (`latest.json` + `SHA256SUMS.txt`), one-click `aria2c` installer, and headless Docker support (`Dockerfile` / `docker-compose.yml`).
 - **Bidirectional AniList OAuth Sync (opt-in):** Automatic progress sync at `>= 85%` watched, rewatch downgrade protection, and an offline retry queue.
 - **On-Demand Mediastream & Smart Playback:** FFmpeg/HLS & fMP4 mediastream with separated `.ass`/`.srt` subtitles (no burn-in, preserving Study/Spoiler mode), local AniSkip + MKV chapters Skip OP/ED (`Shift+S`), and Jikan Filler/Recap badges.
@@ -64,7 +66,7 @@ The Hub binds to `127.0.0.1:18770` by default. LAN access is disabled until expl
 ### Desktop Installer (recommended)
 1. Download the latest Tauri v2 installer for your platform from [GitHub Releases](https://github.com/lecheyes/Aiyori-Hub/releases/latest) — Windows (NSIS), Linux (`.AppImage`/`.deb`), or macOS (`.dmg`/`.app.tar.gz`) — and verify checksums with `SHA256SUMS.txt`.
 2. Run the installer and launch **Aiyori Hub** from your app menu or system tray.
-3. For browser playback, WebRTC remote streaming, Crunchyroll catalog browsing, and SRS sync, install the companion extension: [lecheyes/aiyori-extension](https://github.com/lecheyes/aiyori-extension) (`v2.2.0`).
+3. For browser playback, WebRTC remote streaming, Crunchyroll catalog browsing, and SRS sync, install the companion extension: [lecheyes/aiyori-extension](https://github.com/lecheyes/aiyori-extension) (`v2.3.0`).
 
 ### Docker (Headless / NAS)
 See [docs/DOCKER.md](docs/DOCKER.md) for persistent volume mappings and LAN settings:

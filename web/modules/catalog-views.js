@@ -181,7 +181,7 @@
           // progresso da obra = média do quanto cada arquivo local já foi assistido (≥92% conta como visto)
           const watched = e.files.reduce((s, f) => s + (f.duration ? Math.min(1, f.position / f.duration / 0.92) : 0), 0);
           return mediaCard(e.media, { badge: `${eps} local`, progress: e.files.length ? watched / e.files.length : 0,
-            meta: e.media.title ? undefined : T('a.no_data_offline') });
+            unwatched: window.AiyoriUX.unwatchedCount(e.files), meta: e.media.title ? undefined : T('a.no_data_offline') });
         })));
       }
     }
@@ -294,7 +294,7 @@
       clearBtn.disabled = !anyActive;
       clearBtn.classList.toggle('active', anyActive);
       put(qBadgeWrap, curQ ? h('button', { class: 'disc-q-chip', type: 'button', title: T('a.remove_search'),
-        onclick: () => { curQ = ''; if (topSearch) topSearch.value = ''; if (location.hash.startsWith('#/discover/')) history.replaceState(null, '', '#/discover'); run(false); } },
+        onclick: () => { curQ = ''; if (topSearch) topSearch.value = ''; if (location.hash.startsWith('#/discover/')) history.replaceState(history.state, '', '#/discover'); run(false); } },
       h('span', { text: `“${curQ}”` }), h('b', { text: '✕' })) : null);
     };
 
@@ -362,7 +362,7 @@
     clearBtn.addEventListener('click', () => {
       curQ = '';
       if (topSearch) topSearch.value = '';
-      if (location.hash.startsWith('#/discover/')) history.replaceState(null, '', '#/discover');
+      if (location.hash.startsWith('#/discover/')) history.replaceState(history.state, '', '#/discover');
       sortSel.value = 'TRENDING_DESC';
       genreSel.value = ''; fmtSel.value = ''; seasonSel.value = '';
       yearSel.value = ''; statusSel.value = ''; scoreSel.value = '';
@@ -396,7 +396,8 @@
         ? lib.entries.map((e) => {
           const eps = e.files.filter((f) => f.episode != null).length || e.files.length;
           const watched = e.files.reduce((s, f) => s + (f.duration ? Math.min(1, f.position / f.duration / 0.92) : 0), 0);
-          return mediaCard(e.media, { badge: `${eps} local`, progress: e.files.length ? watched / e.files.length : 0 });
+          return mediaCard(e.media, { badge: `${eps} local`, progress: e.files.length ? watched / e.files.length : 0,
+            unwatched: window.AiyoriUX.unwatchedCount(e.files) });
         })
         : h('div', { class: 'empty glass disc-empty' }, h('p', { text: T('a.no_local') }),
           h('a', { class: 'btn primary', href: '#/settings', text: T('a.config_folders') }))),
@@ -542,7 +543,7 @@
       const idx = items.indexOf(it);
       if (idx >= 0) items.splice(idx, 1);
       const el = nodes.get(it);
-      if (el) { el.remove(); nodes.delete(it); }
+      if (el) { window.AiyoriMotion.removeItem(el); nodes.delete(it); }
       count.textContent = items.length;
       if (!items.length) put(list, empty());
       syncSummary();

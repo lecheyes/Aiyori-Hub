@@ -118,6 +118,28 @@ def scan_paths(paths: list[str]) -> list[Path]:
     return sorted(set(out))
 
 
+def dir_signature(paths: list[str]) -> tuple:
+    """(pasta, mtime_ns) de cada pasta visível: muda quando algo é criado, removido ou renomeado."""
+    out: list[tuple[str, int]] = []
+    for raw in paths:
+        root = Path(raw).expanduser()
+        if not root.is_dir():
+            out.append((str(root), -1))
+            continue
+        for dirpath, dirnames, _ in os.walk(root):
+            dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            try:
+                out.append((dirpath, os.stat(dirpath).st_mtime_ns))
+            except OSError:
+                out.append((dirpath, -1))
+    return tuple(sorted(out))
+
+
+def is_incomplete(path: Path) -> bool:
+    """Download do aria2 em andamento: `<arquivo>.aria2`, ou `<pasta do torrent>.aria2` acima dele."""
+    return any(p.parent != p and p.with_name(p.name + ".aria2").exists() for p in (path, *path.parents))
+
+
 def normalize_title(t: str) -> str:
     t = (t or "").lower()
     t = re.sub(r"[^\w\s]", " ", t)

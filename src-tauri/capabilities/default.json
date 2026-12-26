@@ -11,7 +11,6 @@
   },
   "permissions": [
     "core:default",
-    "updater:default",
     "allow-check-app-update",
     "allow-install-app-update",
     "allow-open-external-url"

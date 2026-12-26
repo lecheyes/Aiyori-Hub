@@ -24,6 +24,8 @@ pub struct TrayStrings {
     pub starting_label: &'static str,
     pub error_title: &'static str,
     pub error_hint: &'static str,
+    pub crash_title: &'static str,
+    pub update_error: &'static str,
 }
 
 pub fn normalize_lang(raw: &str) -> &'static str {
@@ -52,6 +54,8 @@ pub fn tray_strings(lang: &str) -> TrayStrings {
             starting_label: "Starting local server…",
             error_title: "Could not start Aiyori Hub",
             error_hint: "Check the logs folder via the tray icon for details.",
+            crash_title: "Aiyori Hub's local server stopped",
+            update_error: "Could not check for updates. Check your connection and try again.",
         },
         "es" => TrayStrings {
             tooltip: "Aiyori Hub",
@@ -64,6 +68,8 @@ pub fn tray_strings(lang: &str) -> TrayStrings {
             starting_label: "Iniciando servidor local…",
             error_title: "No se pudo iniciar Aiyori Hub",
             error_hint: "Consulta la carpeta de registros desde el icono de la bandeja.",
+            crash_title: "El servidor local de Aiyori Hub se detuvo",
+            update_error: "No se pudo buscar actualizaciones. Revisa tu conexión e inténtalo de nuevo.",
         },
         "ja" => TrayStrings {
             tooltip: "Aiyori Hub",
@@ -76,6 +82,8 @@ pub fn tray_strings(lang: &str) -> TrayStrings {
             starting_label: "ローカルサーバーを起動しています…",
             error_title: "Aiyori Hub を起動できませんでした",
             error_hint: "トレイアイコンからログフォルダーを確認してください。",
+            crash_title: "Aiyori Hub のローカルサーバーが停止しました",
+            update_error: "アップデートを確認できませんでした。接続を確認してもう一度お試しください。",
         },
         _ => TrayStrings {
             tooltip: "Aiyori Hub",
@@ -88,6 +96,8 @@ pub fn tray_strings(lang: &str) -> TrayStrings {
             starting_label: "Iniciando servidor local…",
             error_title: "Não foi possível iniciar o Aiyori Hub",
             error_hint: "Verifique a pasta de logs pelo ícone na bandeja.",
+            crash_title: "O servidor local do Aiyori Hub parou",
+            update_error: "Não foi possível verificar atualizações. Confira a conexão e tente de novo.",
         },
     }
 }
@@ -111,6 +121,7 @@ pub fn setup_tray(
     let sep1 = PredefinedMenuItem::separator(app)?;
     let copy_lan = MenuItemBuilder::with_id("copy_lan", strings.copy_lan).build(app)?;
     let open_logs = MenuItemBuilder::with_id("open_logs", strings.open_logs).build(app)?;
+    let update_error = strings.update_error;
     let check_updates = MenuItemBuilder::with_id("check_updates", strings.check_updates).build(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let quit = MenuItemBuilder::with_id("quit", strings.quit).build(app)?;
@@ -157,7 +168,7 @@ pub fn setup_tray(
                     .open_path(logs_dir.to_string_lossy().to_string(), None::<&str>);
             }
             "check_updates" => {
-                updater::check_for_updates_async(app_handle.clone());
+                updater::check_for_updates_async(app_handle.clone(), update_error);
             }
             "quit" => {
                 on_quit(app_handle);
@@ -203,6 +214,7 @@ mod tests {
         let langs = ["pt-BR", "en", "es", "ja"];
         for lang in langs {
             let s = tray_strings(lang);
+            assert!(!s.crash_title.is_empty());
             assert_eq!(s.tooltip, "Aiyori Hub");
             assert!(!s.open_app.trim().is_empty(), "open_app empty for {lang}");
             assert!(!s.open_browser.trim().is_empty(), "open_browser empty for {lang}");
@@ -213,6 +225,7 @@ mod tests {
             assert!(!s.starting_label.trim().is_empty(), "starting_label empty for {lang}");
             assert!(!s.error_title.trim().is_empty(), "error_title empty for {lang}");
             assert!(!s.error_hint.trim().is_empty(), "error_hint empty for {lang}");
+            assert!(!s.update_error.trim().is_empty(), "update_error empty for {lang}");
         }
 
         // Exact parity with hub/tray.py TRAY_STRINGS

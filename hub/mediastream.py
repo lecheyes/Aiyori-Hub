@@ -50,6 +50,7 @@ WAIT_SECONDS = 25.0
 IDLE_TTL_SECONDS = 300.0
 REAPER_INTERVAL_SECONDS = 60.0
 MAX_DISK_BYTES = 2 * 1024 ** 3
+ACTIVE_GRACE_SECONDS = 60.0  # acesso mais recente que isso = sessão em uso
 PROBE_CACHE_MAX = 256
 
 SID_RE = re.compile(r"^[0-9a-f]{16}$")
@@ -92,16 +93,22 @@ def validate_segment_name(name: str) -> int | None:
 
 
 def dir_bytes(path: Path) -> int:
+    """Soma os arquivos sob `path`; `scandir` reaproveita o stat da listagem."""
     total = 0
-    try:
-        for p in path.rglob("*"):
-            try:
-                if p.is_file() and not p.is_symlink():
-                    total += p.stat().st_size
-            except OSError:
-                pass
-    except OSError:
-        pass
+    pending = [path]
+    while pending:
+        try:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        pass
+        except OSError:
+            pass
     return total
 
 
@@ -655,6 +662,7 @@ class MediastreamManager:
         self.max_disk_bytes = int(max_disk_bytes)
         self.sessions: dict[str, MediastreamSession] = {}
         self._lock = threading.Lock()
+        self._start_lock = threading.Lock()  # admissão de sessão: escolher quem sai + registrar
         self._closed = False
         self._stop_event = threading.Event()
         self._reaper_thread: threading.Thread | None = None
@@ -685,19 +693,25 @@ class MediastreamManager:
         while not self._stop_event.wait(interval):
             try:
                 self.reap_idle()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception:  # noqa: BLE001 — o reaper nunca morre, mas a falha fica no log
+                log.warning("limpeza de sessões ociosas falhou", exc_info=True)
 
     def _enforce_disk_cap(self) -> None:
+        """Libera espaço encerrando só sessões ociosas, da mais antiga para a mais nova."""
         if self.max_disk_bytes <= 0:
             return
-        while dir_bytes(self.root) > self.max_disk_bytes:
-            with self._lock:
-                if not self.sessions:
-                    break
-                oldest = min(self.sessions.values(), key=lambda x: x.last_access)
-                sid = oldest.sid
-            self.stop_session(sid)
+        total = dir_bytes(self.root)
+        if total <= self.max_disk_bytes:
+            return
+        limit = time.monotonic() - ACTIVE_GRACE_SECONDS
+        with self._lock:
+            idle = sorted((s for s in self.sessions.values() if s.last_access < limit), key=lambda x: x.last_access)
+        for s in idle:
+            size = dir_bytes(s.dir)
+            if size and self.stop_session(s.sid):
+                total -= size
+                if total <= self.max_disk_bytes:
+                    return
 
     def start_session(
         self,
@@ -733,17 +747,6 @@ class MediastreamManager:
         self.reap_idle()
         self._enforce_disk_cap()
 
-        with self._lock:
-            same_ep = [s.sid for s in self.sessions.values() if s.episode_id == episode_id]
-        for old_sid in same_ep:
-            self.stop_session(old_sid)
-
-        with self._lock:
-            extra = len(self.sessions) - self.max_sessions + 1
-            oldest = sorted(self.sessions.values(), key=lambda x: x.last_access)[:max(0, extra)]
-        for old_s in oldest:
-            self.stop_session(old_s.sid)
-
         sid = secrets.token_hex(8)
         sess = MediastreamSession(
             sid,
@@ -762,9 +765,21 @@ class MediastreamManager:
             sess.encoder = mediamod.ENCODER_LABELS.get(enc, enc)
         else:
             sess.encoder = "COPY"
-        with self._lock:
-            sess.dir.mkdir(parents=True, exist_ok=True)
-            self.sessions[sid] = sess
+        with self._start_lock:
+            with self._lock:
+                same_ep = [s.sid for s in self.sessions.values() if s.episode_id == episode_id]
+            for old_sid in same_ep:
+                self.stop_session(old_sid)
+
+            with self._lock:
+                extra = len(self.sessions) - self.max_sessions + 1
+                oldest = sorted(self.sessions.values(), key=lambda x: x.last_access)[:max(0, extra)]
+            for old_s in oldest:
+                self.stop_session(old_s.sid)
+
+            with self._lock:
+                sess.dir.mkdir(parents=True, exist_ok=True)
+                self.sessions[sid] = sess
         return sess
 
     def get_session(self, sid: str) -> MediastreamSession | None:

@@ -599,7 +599,7 @@
         type: 'text',
         id: 'plg-tpl-cats',
         value: item.categories || '',
-        placeholder: '1_2 / 5070',
+        placeholder: '5070',
         autocomplete: 'off',
       }) : null;
       const keyIn = h('input', {
@@ -609,6 +609,7 @@
         autocomplete: 'new-password',
         placeholder: T('plg.apikey_ph'),
       });
+      const localIn = item.adapter === 'torznab' ? h('input', { type: 'checkbox', id: 'plg-tpl-local' }) : null;
       const msg = h('p', { class: 'plg-feedback', role: 'status', 'aria-live': 'polite', hidden: true });
       const submitBtn = h('button', { class: 'btn primary', type: 'submit', text: T('plg.save_install') });
       const cancelBtn = h('button', { class: 'btn ghost', type: 'button', text: T('common.close') });
@@ -618,6 +619,7 @@
         h('p', { class: 'muted', text: T('plg.tpl_help') }),
         h('div', { class: 'field' }, h('label', { for: 'plg-tpl-name', text: T('plg.tpl_name_label') }), nameIn),
         h('div', { class: 'field' }, h('label', { for: 'plg-tpl-url', text: T('plg.tpl_url_label') }), urlIn),
+        localIn ? h('label', { class: 'inline', for: 'plg-tpl-local' }, localIn, h('span', { text: T('plg.tpl_local_label') })) : null,
         catIn ? h('div', { class: 'field' }, h('label', { for: 'plg-tpl-cats', text: T('plg.tpl_cats_label') }), catIn) : null,
         h('div', { class: 'field' }, h('label', { for: 'plg-tpl-apikey', text: T('plg.apikey_label') }), keyIn),
         msg,
@@ -658,7 +660,7 @@
           };
           const r = await api('/api/plugins/install', {
             method: 'POST',
-            body: { manifest, scope: item.scope, apikey: keyIn.value.trim() },
+            body: { manifest, scope: item.scope, apikey: keyIn.value.trim(), local: !!(localIn && localIn.checked) },
           });
           toast(T('plg.installed_toast', { name: r.plugin.name }), 'ok');
           close();
@@ -786,7 +788,7 @@
           const list = r.items && r.items.length
             ? h('ul', { class: 'plg-test-list' }, r.items.map((it) => h('li', {},
               h('span', { text: it.title }),
-              it.size ? h('small', { class: 'muted', text: ` · ${it.size}` }) : null)))
+              it.size ? h('small', { class: 'muted', text: ` · ${typeof it.size === 'number' ? fmtSize(it.size) : it.size}` }) : null)))
             : null;
           put(out, summary, list);
         } catch (err) {

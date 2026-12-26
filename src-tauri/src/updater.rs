@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State, Webview};
+use tauri::{AppHandle, Emitter, Manager, State, Webview};
 use tauri_plugin_updater::UpdaterExt;
 use url::Url;
 
@@ -336,11 +336,27 @@ pub async fn install_app_update(
     Ok(())
 }
 
-/// Checks for updates asynchronously, failing cleanly/silently if unconfigured or offline.
-#[allow(dead_code)]
-pub fn check_for_updates_async(app: AppHandle) {
+/// Script que mostra `message` na janela: o toast do Hub, ou `alert` fora dele (splash).
+pub fn notice_script(message: &str) -> String {
+    let text = serde_json::to_string(message).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        "(function(m){{var h=window.AiyoriHub;if(h&&h.toast){{h.toast(m,'bad');}}else{{window.alert(m);}}}})({text});"
+    )
+}
+
+/// Traz a janela à frente e avisa; `eval` só enfileira o script, sem travar a thread principal.
+fn notify_failure(app: &AppHandle, message: &str) {
+    crate::tray::focus_main_window(app);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.eval(&notice_script(message));
+    }
+}
+
+/// Checagem pedida pelo menu da bandeja: falhas aparecem para o usuário, além do log.
+pub fn check_for_updates_async(app: AppHandle, error_message: &'static str) {
     if configured_pubkey(&app).is_none() {
         eprintln!("AIYORI_UPDATER_SKIPPED pubkey not configured (dev/unsigned build).");
+        notify_failure(&app, error_message);
         return;
     }
 
@@ -349,6 +365,7 @@ pub fn check_for_updates_async(app: AppHandle) {
             Ok(u) => u,
             Err(err) => {
                 eprintln!("AIYORI_UPDATER_INIT_ERROR {err}");
+                notify_failure(&app, error_message);
                 return;
             }
         };
@@ -365,6 +382,7 @@ pub fn check_for_updates_async(app: AppHandle) {
             }
             Err(err) => {
                 eprintln!("AIYORI_UPDATER_CHECK_ERROR {err}");
+                notify_failure(&app, error_message);
             }
         }
     });
@@ -374,6 +392,13 @@ pub fn check_for_updates_async(app: AppHandle) {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn update_failure_notice_escapes_the_message() {
+        let script = notice_script("linha \"um\"\n'); alert(1); ('");
+        assert!(script.contains(r#"("linha \"um\"\n'); alert(1); ('");"#), "{script}");
+        assert!(script.contains("h.toast(m,'bad')"));
+    }
 
     #[test]
     fn validates_updater_pubkey_placeholder_safely() {

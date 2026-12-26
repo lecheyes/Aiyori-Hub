@@ -46,8 +46,9 @@
       h('div', {}, h('b', { text: g.source_term }), h('span', { class: 'muted', text: ' → ' }), h('span', { text: g.target_term }),
         g.category ? h('span', { class: 'gloss-cat', text: g.category }) : null,
         g.note ? h('div', { class: 'muted', text: g.note }) : null),
-      h('button', { class: 'icon', type: 'button', title: T('st.remove_term'), text: '✕', onclick: async () => {
-        try { await api(`${base}/${g.id}`, { method: 'DELETE' }); load(); } catch (e) { toast(e.message, 'bad'); }
+      h('button', { class: 'icon', type: 'button', title: T('st.remove_term'), text: '✕', onclick: async (ev) => {
+        const row = ev.currentTarget.closest('.gloss-item');
+        try { await api(`${base}/${g.id}`, { method: 'DELETE' }); await window.AiyoriMotion.removeItem(row); load(); } catch (e) { toast(e.message, 'bad'); }
       } }))) : h('p', { class: 'muted', text: T('st.empty') }));
     const load = async () => {
       try { render((await api(base)).items); } catch (e) { put(list, h('p', { class: 'muted', text: e.message })); }

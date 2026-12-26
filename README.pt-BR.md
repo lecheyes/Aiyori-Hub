@@ -1,4 +1,4 @@
-# Aiyori Hub (`v3.1.0`)
+# Aiyori Hub (`v4.0.0`)
 
 [English](README.md) · [Changelog](CHANGELOG.md) · [Contribuir](CONTRIBUTING.md) · [Segurança](SECURITY.md) · [Arquitetura](docs/ARCHITECTURE.md) · [Docker](docs/DOCKER.md) · [Migração](docs/MIGRATION.md)
 
@@ -31,7 +31,7 @@ Tudo roda no seu PC (`http://127.0.0.1:18770`). Sem conta, sem API paga.
 3. (Opcional) Adicione uma chave **gratuita** de IA (**Gemini**, **Groq**, **OpenRouter `:free`** ou **xAI**) em
    **Configurações → Motor de IA** para traduções sob demanda e explicações no contexto.
 4. (Opcional) Em **Configurações → Biblioteca & Rede**, adicione pastas de vídeos existentes ou gerencie fontes em **Plugins**.
-5. (Opcional) Para controle remoto via celular, catálogo Crunchyroll e sync SRS com o navegador, instale a extensão complementar: [lecheyes/aiyori-extension](https://github.com/lecheyes/aiyori-extension) (`v2.2.0`).
+5. (Opcional) Para controle remoto via celular, catálogo Crunchyroll e sync SRS com o navegador, instale a extensão complementar: [lecheyes/aiyori-extension](https://github.com/lecheyes/aiyori-extension) (`v2.3.0`).
 
 ### Docker (Headless / NAS)
 Consulte [docs/DOCKER.md](docs/DOCKER.md) para mapeamento de volumes e acesso LAN:
@@ -55,7 +55,10 @@ Para desenvolvimento do shell desktop Tauri v2:
 cd src-tauri && cargo tauri dev
 ```
 
-## Principais Recursos (`v3.1.0`)
+## Principais Recursos (`v4.0.0`)
+
+**Novo na v4.0:** paleta de comandos (`Ctrl+K` ou `/`), teclas de mídia do sistema, reescaneamento automático da biblioteca com contagem de não assistidos e desfoque anti-spoiler, controle remoto com protocolo v2 e vários controles, e indexadores Torznab locais opcionais. Veja o [Changelog](CHANGELOG.md).
+
 - **App Desktop Nativo (Tauri v2) & Docker Headless:** builds multiplataforma para Windows (NSIS), Linux (`.AppImage`/`.deb`) e macOS (`.dmg`/`.app.tar.gz`) com sidecar Python empacotado (`--onedir`), splash com logo oficial offline, bandeja nativa, indicador sutil de atualização ao lado da logo, modal automático **"Novidades da versão"**, atualizador in-app com um clique (encerrando o sidecar com segurança via GitHub Releases), instalador one-click do `aria2c` e modo servidor headless via Docker (`Dockerfile` / `docker-compose.yml`).
 - **Sync AniList OAuth Bidirecional (opt-in):** atualização automática de progresso ao atingir `>= 85%` assistido, proteção contra downgrade em rewatch e fila offline com retry.
 - **Mediastream FFmpeg/HLS & fMP4 + Skip OP/ED & Fillers:** streaming sob demanda com legendas `.ass`/`.srt` separadas (sem burn-in, preservando Modo Estudo/Spoiler), Skip OP/ED local via AniSkip + capítulos MKV (`Shift+S`) e selos Filler/Recap via Jikan.

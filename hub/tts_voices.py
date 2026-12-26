@@ -240,12 +240,6 @@ def list_catalog(lang: str | None = None) -> dict:
     return copy.deepcopy(VOICE_CATALOG)
 
 
-def default_voice(lang: str | None) -> dict:
-    norm = normalize_lang(lang)
-    entry = VOICE_CATALOG.get(norm) or VOICE_CATALOG["en"]
-    return copy.deepcopy(entry["voices"][0])
-
-
 def find_voice(lang: str | None, voice_id: str | None = None) -> tuple[str, dict, dict]:
     """Retorna (lang_normalizado, entrada_idioma, entrada_voz)."""
     norm = normalize_lang(lang)

@@ -267,10 +267,6 @@ class StandaloneEngine:
         return bool(self.api_key)
 
     @property
-    def is_ready(self) -> bool:
-        return self.ready
-
-    @property
     def model_name(self) -> str:
         return self.model or default_model(self.provider)
 

@@ -43,7 +43,6 @@ def ffmpeg_exe() -> str:
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
-LOW_FLAGS = platform_os.subprocess_kwargs(low_priority=True).get("creationflags", 0)
 LOW_PRIORITY: ContextVar[bool] = ContextVar("aiyori_low_priority", default=False)   # ligado no pré-preparo
 _FFMPEG_JOB: ContextVar[dict | None] = ContextVar("aiyori_ffmpeg_job", default=None)
 _low_procs: set[subprocess.Popen] = set()

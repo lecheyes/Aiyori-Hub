@@ -15,7 +15,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import httpx
 from .httpclient import async_client
 
 BACKUP_FORMAT = 1

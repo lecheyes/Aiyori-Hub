@@ -665,3 +665,67 @@ def test_v31_templates_edit_reorder_test_search_and_last_seen_version(hub_env):
     assert cfg_save.json()["last_seen_version"] == "3.0.0"
     cfg_get = client.get("/api/config").json()
     assert cfg_get["last_seen_version"] == "3.0.0"
+
+
+def _torznab_manifest(pid: str, url: str) -> dict:
+    return {"id": pid, "name": pid, "version": "1.0.0", "kind": "anime_indexer",
+            "scope": "anime", "adapter": "torznab", "base_url": url, "search_template": url}
+
+
+def test_install_local_indexer_requires_explicit_flag_and_loopback(hub_env):
+    client = hub_env[0]
+    local = _torznab_manifest("prowlarr", "http://127.0.0.1:9696/1/api")
+
+    assert client.post("/api/plugins/install", json={"manifest": local}).status_code == 400
+    # a flag dentro do manifesto, sozinha, não libera nada
+    assert client.post("/api/plugins/install", json={"manifest": {**local, "local": True}}).status_code == 400
+
+    ok = client.post("/api/plugins/install", json={"manifest": local, "local": True})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["plugin"]["local"] is True
+
+    for url in ("http://192.168.0.10:9117/api", "http://169.254.169.254/latest", "https://indexer.example/api"):
+        r = client.post("/api/plugins/install",
+                        json={"manifest": _torznab_manifest("lan", url), "local": True})
+        assert r.status_code == 400, f"{url}: {r.text}"
+    sneaky = {**local, "id": "sneaky", "site_url": "http://192.168.0.1/"}
+    assert client.post("/api/plugins/install", json={"manifest": sneaky, "local": True}).status_code == 400
+
+
+def test_editing_legacy_provider_keeps_description(hub_env):
+    client = hub_env[0]
+    add = client.post("/api/providers", json={"name": "Old Feed", "driver": "rss_xml",
+                                              "url": "https://feed.example/rss?q={query}"})
+    assert add.status_code == 200, add.text
+    pid = next(p["id"] for p in client.get("/api/plugins?scope=anime").json()["plugins"] if p["name"] == "Old Feed")
+
+    manifest = client.get(f"/api/plugins/{pid}/manifest").json()["manifest"]
+    manifest["description"] = "minha nota"
+    assert client.put(f"/api/plugins/{pid}", json={"manifest": manifest}).status_code == 200
+
+    def description() -> str:
+        rows = client.get("/api/plugins?scope=anime").json()["plugins"]
+        return next(p["description"] for p in rows if p["id"] == pid)
+
+    assert description() == "minha nota"
+    # um toggle reescreve o provedor legado; a descrição continua
+    client.post(f"/api/plugins/{pid}/toggle", json={"enabled": False})
+    client.post("/api/providers", json={"id": pid, "name": "Old Feed 2", "driver": "rss_xml",
+                                        "url": "https://feed.example/rss?q={query}"})
+    assert description() == "minha nota"
+
+
+def test_builtin_anime_rss_template_has_no_site_specific_category(hub_env):
+    items = hub_env[0].get("/api/plugins/catalog?scope=all").json()["items"]
+    assert next(i for i in items if i["id"] == "anime-rss-standard")["categories"] == ""
+
+
+def test_editing_any_plugin_manifest_is_persisted(hub_env):
+    client = hub_env[0]
+    manifest = _torznab_manifest("feed-a", "https://indexer.example/api")
+    assert client.post("/api/plugins/install", json={"manifest": manifest}).status_code == 200
+    saved = client.get("/api/plugins/feed-a/manifest").json()["manifest"]
+    saved["description"] = "editado"
+    put = client.put("/api/plugins/feed-a", json={"manifest": saved})
+    assert put.json()["plugin"]["description"] == "editado", put.text
+    assert client.get("/api/plugins/feed-a/manifest").json()["manifest"]["description"] == "editado"

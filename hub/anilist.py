@@ -22,6 +22,8 @@ TTL = 6 * 3600
 DETAILS_TTL = 30 * 60
 SCHEDULE_TTL = 15 * 60
 DISCOVER_TTL = 5 * 60
+RATE_LIMIT_FALLBACK = 60.0     # 429 sem Retry-After utilizável (janela do AniList: 1 min)
+RATE_LIMIT_MAX = 300.0         # teto: um cabeçalho absurdo não pode deixar o Hub mudo por horas
 DISCOVER_SORTS = ("SCORE_DESC", "TRENDING_DESC", "POPULARITY_DESC", "START_DATE_DESC", "SEARCH_MATCH")
 DISCOVER_FORMATS = ("TV", "TV_SHORT", "MOVIE", "OVA", "ONA", "SPECIAL", "MUSIC")
 DISCOVER_SEASONS = ("WINTER", "SPRING", "SUMMER", "FALL")
@@ -78,6 +80,22 @@ class AniListError(RuntimeError):
     pass
 
 
+class AniListRateLimitError(AniListError):
+    def __init__(self, retry_after: float):
+        self.retry_after = retry_after
+        super().__init__(f"limite de requisições do AniList atingido — tente de novo em {max(1, round(retry_after))} s")
+
+
+def _retry_after_secs(raw: str | None) -> float:
+    try:
+        secs = float(str(raw).strip())
+    except ValueError:
+        return RATE_LIMIT_FALLBACK
+    if not secs > 0:                    # negativo, zero ou NaN
+        return RATE_LIMIT_FALLBACK
+    return max(1.0, min(RATE_LIMIT_MAX, secs))
+
+
 class AniList:
     def __init__(self, db: Database, transport: httpx.AsyncBaseTransport | None = None, timeout: float = 8.0):
         self.db = db
@@ -86,10 +104,15 @@ class AniList:
         self._mem_cache: dict[str, tuple[float, object]] = {}
         self._refreshing: set[str] = set()
         self._bg_tasks: set[asyncio.Task] = set()
+        self._inflight: dict[str, asyncio.Task] = {}
+        self._blocked_until = 0.0       # monotonic(); compartilhado por todas as consultas desta instância
+
+    def rate_limit_left(self) -> float:
+        return max(0.0, self._blocked_until - time.monotonic())
 
     def _spawn_refresh(self, key: str, coro_factory) -> None:
         """Dispara no máximo 1 atualização em background por chave (Stale-While-Revalidate)."""
-        if key in self._refreshing:
+        if key in self._refreshing or self.rate_limit_left():
             return
         try:
             loop = asyncio.get_running_loop()
@@ -122,6 +145,25 @@ class AniList:
                 pass
         self._bg_tasks.clear()
         self._refreshing.clear()
+        self._inflight.clear()
+
+    async def _single_flight(self, key: str, factory):
+        """Pedidos simultâneos da mesma chave sem cache compartilham uma única ida à rede."""
+        task = self._inflight.get(key)
+        if task is None:
+            task = asyncio.get_running_loop().create_task(factory())
+            self._inflight[key] = task
+            self._bg_tasks.add(task)
+
+            def _done(t: asyncio.Task) -> None:
+                self._bg_tasks.discard(t)
+                if self._inflight.get(key) is t:
+                    del self._inflight[key]
+                if not t.cancelled():
+                    t.exception()   # marca como lida mesmo se quem pediu já desistiu
+
+            task.add_done_callback(_done)
+        return await asyncio.shield(task)   # cancelar um pedido não derruba os outros
 
     def _mem_get(self, key: str, ttl: float):
         hit = self._mem_cache.get(key)
@@ -136,9 +178,16 @@ class AniList:
         self._mem_cache[key] = (time.monotonic(), value)
 
     async def _post_graphql(self, query: str, variables: dict) -> dict:
+        left = self.rate_limit_left()
+        if left:
+            raise AniListRateLimitError(left)
         async with async_client(transport=self._transport, timeout=self._timeout) as c:
             r = await c.post(ENDPOINT, json={"query": query, "variables": variables},
                              headers={"Accept": "application/json"})
+        if r.status_code == 429:        # antes do json(): o corpo pode ser texto puro
+            wait = _retry_after_secs(r.headers.get("retry-after"))
+            self._blocked_until = max(self._blocked_until, time.monotonic() + wait)
+            raise AniListRateLimitError(wait)
         body = r.json()
         if r.status_code != 200 or body.get("errors"):
             msg = (body.get("errors") or [{}])[0].get("message") or f"HTTP {r.status_code}"
@@ -157,14 +206,17 @@ class AniList:
                 self.db.cache_put(cache_key, data)
             self._spawn_refresh(cache_key, _refresh)
             return stale, True
-        try:
-            data = await self._post_graphql(query, variables)
-        except (httpx.HTTPError, ValueError, KeyError, AniListError) as e:
-            if isinstance(e, AniListError):
-                raise
-            raise AniListError(str(e) or e.__class__.__name__) from e
-        self.db.cache_put(cache_key, data)
-        return data, False
+        async def _fetch():
+            try:
+                data = await self._post_graphql(query, variables)
+            except (httpx.HTTPError, ValueError, KeyError, AniListError) as e:
+                if isinstance(e, AniListError):
+                    raise
+                raise AniListError(str(e) or e.__class__.__name__) from e
+            self.db.cache_put(cache_key, data)
+            return data
+
+        return await self._single_flight(cache_key, _fetch), False
 
     @staticmethod
     def _key(kind: str, variables: dict) -> str:
@@ -279,7 +331,7 @@ class AniList:
         if stale is not None:
             self._spawn_refresh(mem_key, lambda: self._fetch_schedule(year, month, mem_key))
             return stale, True
-        items = await self._fetch_schedule(year, month, mem_key)
+        items = await self._single_flight(mem_key, lambda: self._fetch_schedule(year, month, mem_key))
         return items, False
 
     async def _fetch_discover_filtered(self, variables: dict, page: int, cache_key: str) -> dict:
@@ -331,5 +383,5 @@ class AniList:
         if stale_data is not None:
             self._spawn_refresh(cache_key, lambda: self._fetch_discover_filtered(variables, page, cache_key))
             return stale_data, True, True
-        res = await self._fetch_discover_filtered(variables, page, cache_key)
+        res = await self._single_flight(cache_key, lambda: self._fetch_discover_filtered(variables, page, cache_key))
         return res, False, False

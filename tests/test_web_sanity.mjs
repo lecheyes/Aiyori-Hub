@@ -274,7 +274,7 @@ test('módulos em web/modules/, precache SW r4 e botão de diagnóstico i18n', (
   const html = fs.readFileSync(path.join(WEB_DIR, 'index.html'), 'utf8');
   const settingsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'settings-view.js'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r33'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r41'/);
   assert.match(swSrc, /const\s+OFF\s*=\s*'aiyori-offline-v1'/);
 
   const moduleFiles = listJsFiles(path.join(WEB_DIR, 'modules')).map((f) => `/modules/${f}`);
@@ -818,7 +818,7 @@ test('desktop shell: delegação de links externos, contextmenu, atalhos de brow
   const appSrc = fs.readFileSync(path.join(WEB_DIR, 'app.js'), 'utf8');
   const swSrc = fs.readFileSync(path.join(WEB_DIR, 'sw.js'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r33'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r41'/);
   assert.match(appSrc, /function\s+isTauriDesktop\(/);
   assert.match(appSrc, /function\s+isExternalHttpUrl\(/);
   assert.match(appSrc, /function\s+openExternalUrl\(/);
@@ -854,7 +854,7 @@ test('Fase 2 v3.0: Skip OP/ED/Recap, selos Filler/Recap, paridade i18n e SW r27'
   const stylesSrc = fs.readFileSync(path.join(WEB_DIR, 'styles.css'), 'utf8');
   const playerCssSrc = fs.readFileSync(path.join(WEB_DIR, 'player.css'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r33'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r41'/);
 
   // Chaves i18n nos 4 locales (sem emojis).
   const requiredKeys = [
@@ -908,7 +908,7 @@ test('Fase 3 v3.0: AniList OAuth Sync, isolamento Cinema, i18n sem emojis e SW r
   const listsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'catalog-views.js'), 'utf8');
   const stylesSrc = fs.readFileSync(path.join(WEB_DIR, 'styles.css'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r33'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r41'/);
   assert.match(settingsSrc, /id:\s*'anilist-sync-panel'/);
   assert.match(settingsSrc, /\/api\/anilist\/connect/);
   assert.match(settingsSrc, /\/api\/anilist\/disconnect/);
@@ -956,7 +956,7 @@ test('Fase 4 v3.0: Mediastream FFmpeg/HLS, legendas separadas, i18n sem emojis e
   const settingsSrc = fs.readFileSync(path.join(WEB_DIR, 'modules', 'settings-view.js'), 'utf8');
   const playerCss = fs.readFileSync(path.join(WEB_DIR, 'player.css'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r33'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r41'/);
   assert.match(swSrc, /p\.startsWith\('\/api\/mediastream\/'\)/);
   assert.match(swSrc, /\\\.?\(m3u8\|ts\|m4s\)|\\.\(m3u8\|ts\|m4s\)/);
 
@@ -1005,7 +1005,7 @@ test('Fase 5 v3.0: Aba unificada Plugins, escopo Cinema/Animes, tokens CSS, i18n
   const cinSetSrc = fs.readFileSync(path.join(WEB_DIR, 'cinema-settings.js'), 'utf8');
   const stylesSrc = fs.readFileSync(path.join(WEB_DIR, 'styles.css'), 'utf8');
 
-  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r33'/);
+  assert.match(swSrc, /const\s+SW_VERSION\s*=\s*'1\.0\.0-r41'/);
   assert.ok(html.includes('<script src="/modules/plugins-view.js" defer></script>'));
   assert.ok(html.includes('href="#/plugins"'));
   assert.ok(html.includes('href="#/movies/plugins"'));
@@ -1107,4 +1107,239 @@ test('v3.1: update indicator, Whats New, unified plugins, legacy redirects and z
   for (const rx of [/genérico/i, /Indexador RSS/i, /Provedor de Legendas/i, /japonês/i, /URL bloqueada/i, /\bNeutra\b/]) {
     assert.equal(rx.test(enSrc), false, `Termo PT vazado em en.js: ${rx}`);
   }
+});
+
+function extractBlock(src, header) {
+  const start = src.indexOf(header);
+  assert.notEqual(start, -1, `trecho não encontrado: ${header}`);
+  let depth = 0;
+  for (let i = src.indexOf('{', start + header.length - 1); i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}' && --depth === 0) return src.slice(start, i + 1);
+  }
+  throw new Error(`bloco sem fim: ${header}`);
+}
+
+test('remote-view.js: só ações de vídeo esperam confirmação de seq', () => {
+  const src = fs.readFileSync(path.join(WEB_DIR, 'modules', 'remote-view.js'), 'utf8');
+  const actions = src.match(/const VIDEO_ACTIONS = new Set\(\[[\s\S]*?\]\);/);
+  assert.ok(actions, 'VIDEO_ACTIONS deve existir');
+  const sent = [];
+  const ctx = { performance: { now: () => 1000 }, applyOptimistic() {}, sendRaw: (m) => sent.push(m),
+    producerInfo: null, supportsCap: () => true };
+  vm.createContext(ctx);
+  vm.runInContext(`let seq = 0, lastSentSeq = 0, lastSentAt = 0, pausedByStudy = false, shadowPausedCueId = null, shadowNotice = false;
+    ${actions[0]}
+    ${extractBlock(src, 'function sendCommand(action, value, opts = {}) {')}`, ctx);
+  const run = (code) => vm.runInContext(code, ctx);
+
+  for (const a of ['set_provider', 'set_target_lang', 'select_track', 'retranslate', 'clear_sub_cache',
+    'sync_srs', 'switch_audio_version', 'open_episode']) run(`sendCommand('${a}', null)`);
+  assert.equal(run('lastSentSeq'), 0, 'ações sem vídeo não podem travar o progresso');
+  assert.equal(sent.length, 8);
+  assert.equal(sent.at(-1).seq, 8, 'o seq continua crescendo');
+
+  for (const a of ['play', 'pause', 'toggle', 'seek', 'seek_relative', 'set_rate', 'set_volume',
+    'toggle_mute', 'skip_intro', 'next_episode']) {
+    run(`sendCommand('${a}', 1)`);
+    assert.equal(run('lastSentSeq'), sent.at(-1).seq, `${a} espera confirmação`);
+  }
+  const pending = run('lastSentSeq');
+  run("sendCommand('set_provider', null)");
+  assert.equal(run('lastSentSeq'), pending, 'ação de ajuste não apaga a espera pendente');
+});
+
+test('remote-view.js: comando recusado libera a espera e tem aviso traduzido', () => {
+  const src = fs.readFileSync(path.join(WEB_DIR, 'modules', 'remote-view.js'), 'utf8');
+  assert.match(src, /code === 'invalid_command'[\s\S]{0,200}lastSentSeq = 0/);
+  assert.match(src, /T\('rem\.notice_invalid'\)/);
+  for (const code of LANGS) {
+    const lang = fs.readFileSync(path.join(LANG_DIR, `${code}.js`), 'utf8');
+    assert.match(lang, /rem\.notice_invalid/, `${code} sem rem.notice_invalid`);
+  }
+});
+
+test('downloads.js: polling da tela pausa com a aba oculta e retoma ao voltar', () => {
+  const src = fs.readFileSync(path.join(WEB_DIR, 'downloads.js'), 'utf8');
+  const block = extractBlock(src, 'function pollWhileVisible(list, refresh) {');
+  const handlers = {};
+  let tick = null;
+  let cleared = 0;
+  let calls = 0;
+  const document = { hidden: false, querySelector: () => null };
+  const scope = {
+    interval: (fn) => { tick = fn; return 1; },
+    on: (_t, ev, fn) => { handlers[ev] = fn; },
+  };
+  const ctx = { document, window: { AiyoriHub: { viewScope: scope } }, clearInterval: () => { cleared++; } };
+  vm.createContext(ctx);
+  vm.runInContext(block, ctx);
+  const list = { isConnected: true };
+  ctx.pollWhileVisible(list, () => { calls++; });
+  tick(); assert.equal(calls, 1);
+  document.hidden = true; tick(); handlers.visibilitychange(); assert.equal(calls, 1);
+  document.hidden = false; handlers.visibilitychange(); assert.equal(calls, 2);
+  list.isConnected = false; tick(); handlers.visibilitychange();
+  assert.equal(calls, 2); assert.equal(cleared, 1);
+});
+
+test('remote-view.js: UI segue as capabilities do produtor (protocolo v2)', () => {
+  const src = fs.readFileSync(path.join(WEB_DIR, 'modules', 'remote-view.js'), 'utf8');
+  const ctx = { window: {} };
+  vm.createContext(ctx);
+  vm.runInContext(src, ctx, { filename: 'remote-view.js' });
+  const { supportsCap, compatNotices } = ctx.window.AiyoriRemote;
+
+  const info = { protocol: 2, has_key: true, capabilities: { actions: ['play'], providers: ['groq'], target_langs: [] } };
+  assert.equal(supportsCap(info, 'actions', 'play'), true);
+  assert.equal(supportsCap(info, 'actions', 'retranslate'), false);
+  assert.equal(supportsCap(info, 'providers', 'gemini'), false);
+  assert.equal(supportsCap(info, 'target_langs', 'en'), false);
+  assert.equal(supportsCap(null, 'actions', 'retranslate'), true);
+  assert.equal(supportsCap({ protocol: 1 }, 'actions', 'retranslate'), true);
+
+  const notices = (i) => Array.from(compatNotices(i));
+  assert.deepEqual(notices(null), []);
+  assert.deepEqual(notices(info), []);
+  assert.deepEqual(notices({ protocol: 2, has_key: null }), []);
+  assert.deepEqual(notices({ protocol: 1, has_key: false }), ['rem.ext_compat_legacy', 'rem.ext_compat_no_key']);
+
+  for (const action of ['skip_intro', 'next_episode', 'retranslate', 'clear_sub_cache', 'sync_srs',
+    'set_provider', 'set_target_lang', 'select_track', 'switch_audio_version', 'set_rate', 'set_volume', 'toggle_mute']) {
+    assert.ok(src.includes(`'data-cap': '${action}'`), `controle sem data-cap: ${action}`);
+  }
+  assert.match(src, /msg\.type === 'producer_capabilities'/);
+});
+
+function loadUx() {
+  const ctx = { window: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(WEB_DIR, 'ux.js'), 'utf8'), ctx);
+  return ctx.window.AiyoriUX;
+}
+// objetos vindos do vm têm outro protótipo: compara pelo conteúdo
+const plain = (x) => JSON.parse(JSON.stringify(x));
+
+test('Bloco 4: rolagem por rota só é restaurada em entrada já visitada do histórico', () => {
+  const ux = loadUx();
+  const mem = ux.createScrollMemory(2);
+  mem.save('#/a', 300);
+  assert.equal(mem.recall('#/a'), 300);
+  assert.equal(mem.recall('#/nunca'), 0);
+  mem.save('#/b', 1); mem.save('#/c', 2);
+  assert.equal(mem.recall('#/a'), 0, 'limite descarta a rota mais antiga');
+
+  const history = { state: null, replaceState(state) { this.state = state; } };
+  assert.equal(ux.visitHistory(history), false, 'navegação para frente');
+  assert.equal(ux.visitHistory(history), true, 'voltar/avançar para a mesma entrada');
+  history.state = { outro: 1 };
+  assert.equal(ux.visitHistory(history), false);
+  assert.equal(history.state.outro, 1, 'não apaga o state de terceiros');
+});
+
+test('Bloco 4: atalhos e ações da paleta respeitam campos de texto e o modo ativo', () => {
+  const ux = loadUx();
+  const key = (k, extra = {}) => ({ key: k, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...extra });
+  assert.equal(ux.isPaletteShortcut(key('k', { ctrlKey: true }), true), true, 'Ctrl+K vale até dentro de campo');
+  assert.equal(ux.isPaletteShortcut(key('K', { metaKey: true }), false), true);
+  assert.equal(ux.isPaletteShortcut(key('/'), false), true);
+  assert.equal(ux.isPaletteShortcut(key('/'), true), false);
+  assert.equal(ux.isPaletteShortcut(key('k'), false), false);
+  assert.equal(ux.isPaletteShortcut(key('k', { ctrlKey: true, altKey: true }), false), false, 'AltGr');
+  for (const tagName of ['INPUT', 'TEXTAREA', 'SELECT']) assert.equal(ux.isEditable({ tagName }), true);
+  assert.equal(ux.isEditable({ tagName: 'DIV', isContentEditable: true }), true);
+  assert.equal(ux.isEditable({ tagName: 'BUTTON' }), false);
+
+  const anime = plain(ux.paletteActions('anime')).map((a) => a.href);
+  assert.deepEqual(anime, ['#/library', '#/discover', '#/movies', '#/calendar', '#/plugins', '#/downloads', '#/remote', '#/settings']);
+  const cinema = plain(ux.paletteActions('cinema')).map((a) => a.href);
+  assert.deepEqual(cinema, ['#/movies', '#/movies/discover', '#/library', '#/movies/plugins', '#/movies/downloads', '#/remote', '#/movies/settings']);
+  const labels = { 'nav.home': 'Início', 'nav.calendar': 'Calendário' };
+  const found = ux.filterActions(ux.paletteActions('anime'), 'calendario', (k) => labels[k] || k);
+  assert.deepEqual(plain(found).map((a) => a.href), ['#/calendar'], 'ignora acentos');
+});
+
+test('Bloco 4: contagem de não vistos considera a melhor versão de cada episódio', () => {
+  const ux = loadUx();
+  const f = (episode, position, extra = {}) => ({ id: `${episode}-${position}`, season: 1, episode, position, duration: 100, ...extra });
+  assert.equal(ux.unwatchedCount([f(1, 95), f(1, 0), f(2, 10), f(3, 0, { duration: 0 })]), 2);
+  assert.equal(ux.unwatchedCount([f(1, 90), f(1, 90, { season: 2, id: 'x', position: 0 })]), 1, 'temporadas não se misturam');
+  assert.equal(ux.unwatchedCount([f(null, 0, { id: 'a' }), f(null, 99, { id: 'b' })]), 1, 'sem número: por arquivo');
+  assert.equal(ux.unwatchedCount([]), 0);
+});
+
+test('Bloco 4: Media Session é opcional, tolera ação não suportada e é limpa ao fechar', () => {
+  const ux = loadUx();
+  assert.doesNotThrow(() => { const none = ux.createMediaSession(null, null); none.set({}, { play() {} }); none.state('playing'); none.clear(); });
+
+  const handlers = new Map();
+  const session = {
+    metadata: null, playbackState: 'none',
+    setActionHandler(action, fn) {
+      if (action === 'seekbackward') throw new TypeError('não suportada');
+      handlers.set(action, fn);
+    },
+  };
+  class Meta { constructor(init) { Object.assign(this, init); } }
+  const ms = ux.createMediaSession(session, Meta);
+  ms.set({ title: 'Obra', artist: 'Episódio 3', artwork: '/capa.jpg' }, { play: () => 1, nexttrack: null });
+  assert.equal(session.metadata.title, 'Obra');
+  assert.deepEqual(plain(session.metadata.artwork), [{ src: '/capa.jpg' }]);
+  assert.equal(typeof handlers.get('play'), 'function');
+  assert.equal(handlers.get('nexttrack'), null, 'sem próximo episódio o botão some');
+  ms.state('paused');
+  assert.equal(session.playbackState, 'paused');
+  ms.clear();
+  assert.equal(session.metadata, null);
+  assert.equal(session.playbackState, 'none');
+  assert.ok([...handlers.values()].every((fn) => fn === null));
+});
+
+test('Bloco 4: integração no SPA (carregamento, precache, CSS, CSP e i18n)', () => {
+  const read = (...p) => fs.readFileSync(path.join(WEB_DIR, ...p), 'utf8');
+  const html = read('index.html');
+  assert.ok(html.indexOf('/ux.js') > 0 && html.indexOf('/ux.js') < html.indexOf('/app.js'), 'ux.js antes de app.js');
+  const app = read('app.js');
+  assert.match(app, /scrollRestoration\s*=\s*'manual'/);
+  assert.match(app, /AiyoriUX\.visitHistory\(/);
+  assert.match(app, /function\s+openPalette\(/);
+  assert.match(app, /hide_episode_spoilers/);
+  // reescrever a URL não pode apagar a marca de entrada visitada (senão o "voltar" cai no topo)
+  for (const file of ['app.js', 'cinema.js', 'movies.js', 'modules/catalog-views.js']) {
+    assert.doesNotMatch(read(...file.split('/')), /replaceState\(null/, file);
+  }
+  assert.match(app, /\.oldURL/);
+  assert.match(read('player.js'), /createMediaSession\(/);
+  assert.match(read('prefs.js'), /hide_episode_spoilers:\s*false/);
+  assert.match(read('modules', 'settings-view.js'), /hide_episode_spoilers/);
+  assert.match(read('modules', 'catalog-views.js'), /unwatched:\s*window\.AiyoriUX\.unwatchedCount\(/);
+  const css = read('styles.css');
+  assert.match(css, /\.spoiler:not\(\.revealed\):not\(:hover\):not\(:focus-within\)/);
+  assert.match(css, /\.palette\b/);
+  for (const file of ['ux.js', 'app.js']) assert.doesNotMatch(read(file), /\.innerHTML\s*=/);
+  const keys = ['pal.title', 'pal.placeholder', 'pal.empty', 'pal.searching', 'set.hide_spoilers', 'set.hide_spoilers_d', 'ep.reveal', 'a.unwatched_n', 'a.unwatched_n_one'];
+  for (const code of LANGS) {
+    for (const k of keys) assert.ok(read('lang', `${code}.js`).includes(`"${k}":`), `${code} sem ${k}`);
+  }
+});
+
+test('hideAnimated espera a animação CSS de saída terminar antes de esconder', () => {
+  const src = fs.readFileSync(path.join(WEB_DIR, 'app.js'), 'utf8');
+  const code = src.match(/function hideAnimated\(el, after\) \{[\s\S]*?\nfunction showAnimated[^\n]*/)[0];
+  const timers = [];
+  const make = new Function('reducedMotion', 'setTimeout', 'clearTimeout', 'getComputedStyle',
+    `${code}\nreturn { hideAnimated, showAnimated };`);
+  const api = make(() => false, (fn, ms) => timers.push({ fn, ms, off: false }) - 1,
+    (i) => { if (timers[i]) timers[i].off = true; }, () => ({ animationDuration: '0.22s' }));
+  const cls = new Set();
+  const el = { hidden: false, classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c) } };
+
+  api.hideAnimated(el);
+  assert.ok(timers[0].ms >= 220, `timer de ${timers[0].ms}ms corta um sheet de 220ms`);
+
+  // fechar, reabrir e fechar de novo: o timer antigo não pode encurtar o segundo fechamento
+  api.showAnimated(el);
+  api.hideAnimated(el);
+  assert.equal(timers[0].off, true);
+  timers[1].fn();
+  assert.equal(el.hidden, true);
 });

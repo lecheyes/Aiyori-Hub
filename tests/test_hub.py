@@ -359,6 +359,8 @@ class TestServerOffline(unittest.TestCase):
         from fastapi.testclient import TestClient
 
         from hub.server import create_app
+        if not (TMP / "lib").exists():      # roda também sozinho, sem depender de TestServer
+            make_video(TMP / "lib" / "Test Show")
         os.environ["AIYORI_HUB_DATA"] = str(TMP / "data-offline")
         try:
             app = create_app(anilist_transport=httpx.MockTransport(offline_handler),
@@ -4230,7 +4232,7 @@ class TestV100Maintenance(unittest.TestCase):
         z = zipfile.ZipFile(io.BytesIO(r.content))
         self.assertEqual(set(z.namelist()), {"hub.db", "config.json", "metadata.json"})
         meta = json.loads(z.read("metadata.json"))
-        self.assertEqual((meta["app"], meta["version"], meta["includes_keys"]), ("aiyori-hub", "3.1.0", False))
+        self.assertEqual((meta["app"], meta["version"], meta["includes_keys"]), ("aiyori-hub", "4.0.0", False))
         for secret in ("SECRET-TOK", "SECRET-KEY", "SECRET-SUB"):
             self.assertNotIn(secret, z.read("config.json").decode())
         full = zipfile.ZipFile(io.BytesIO(c.get("/api/backup/export", params={"include_keys": 1}).content))
@@ -4350,15 +4352,15 @@ class TestV100Maintenance(unittest.TestCase):
             with mock.patch.object(cfgmod, "GITHUB_REPO", repo):
                 return c, c.get("/api/update/check").json()
 
-        c, r = check(handler_for("v3.2.0"))
-        self.assertEqual((r["available"], r["latest"], r["current"]), (True, "3.2.0", "3.1.0"))
+        c, r = check(handler_for("v4.1.0"))
+        self.assertEqual((r["available"], r["latest"], r["current"]), (True, "4.1.0", "4.0.0"))
         self.assertTrue(r["url"].startswith("https://github.com/"))
         n = len(seen)
         with mock.patch.object(cfgmod, "GITHUB_REPO", "owner/repo"):
             c.get("/api/update/check")
         self.assertEqual(len(seen), n, "cache de 6 h: segunda chamada não vai à rede")
         self.assertTrue(seen[0].startswith("https://api.github.com/repos/owner/repo/releases/latest"))
-        self.assertFalse(check(handler_for("v3.1.0"))[1]["available"])
+        self.assertFalse(check(handler_for("v4.0.0"))[1]["available"])
         self.assertFalse(check(handler_for("v1.9.0"))[1]["available"])
         self.assertFalse(check(handler_for("v9.0.0", url="https://evil.example/x"))[1]["available"])
         self.assertFalse(check(handler_for("v9.0.0", status=500))[1]["available"])
@@ -6648,6 +6650,101 @@ class TestAria2Installer(unittest.TestCase):
                 os.environ.pop("AIYORI_HUB_DATA", None)
             else:
                 os.environ["AIYORI_HUB_DATA"] = old
+
+
+class TestLibraryAutoScan(unittest.TestCase):
+    """Scan no boot + vigia por mtime (sem libs externas)."""
+
+    def setUp(self):
+        self.root = TMP / f"auto-{uuid.uuid4().hex[:8]}"
+        self.lib = self.root / "lib"
+        self.lib.mkdir(parents=True)
+        self.env = mock.patch.dict(os.environ, {"AIYORI_HUB_DATA": str(self.root / "data"), "AIYORI_HEADLESS": ""})
+        self.env.start()
+        cfg = config.load_config()
+        cfg["library"]["paths"] = [str(self.lib)]
+        config.save_config(cfg)
+
+    def tearDown(self):
+        self.env.stop()
+
+    def video(self, rel: str) -> Path:
+        p = self.lib / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"0")
+        return p
+
+    def app(self, **kw):
+        from hub.server import create_app
+        calls: list = []
+        return create_app(anilist_transport=httpx.MockTransport(anilist_handler(calls)),
+                          llm_transport=httpx.MockTransport(offline_handler), library_watch_secs=0.05, **kw)
+
+    @staticmethod
+    def names(c) -> set:
+        d = c.get("/api/library").json()
+        files = d["unmatched"] + [f for e in d["entries"] for f in e["files"]]
+        return {f["name"] for f in files}
+
+    def wait_names(self, c, expected: set):
+        end = time.monotonic() + 8
+        while time.monotonic() < end:
+            if self.names(c) == expected:
+                return
+            time.sleep(0.05)
+        self.assertEqual(self.names(c), expected)
+
+    def test_dir_signature_e_download_incompleto(self):
+        a = scanner.dir_signature([str(self.lib), str(self.root / "nao-existe")])
+        self.assertEqual(a, scanner.dir_signature([str(self.lib), str(self.root / "nao-existe")]))
+        time.sleep(0.05)
+        self.video("Show/ep 01.mkv")
+        self.assertNotEqual(a, scanner.dir_signature([str(self.lib), str(self.root / "nao-existe")]))
+        done = self.video("Show/ep 02.mkv")
+        self.assertFalse(scanner.is_incomplete(done))
+        single = self.video("solo.mkv")
+        (self.lib / "solo.mkv.aria2").write_bytes(b"")
+        self.assertTrue(scanner.is_incomplete(single))
+        packed = self.video("Pack/sub/ep 03.mkv")
+        (self.lib / "Pack.aria2").write_bytes(b"")
+        self.assertTrue(scanner.is_incomplete(packed))
+
+    def test_scan_no_boot_e_so_quando_muda(self):
+        from fastapi.testclient import TestClient
+        self.video("Test Show - 01.mkv")
+        partial = self.video("Test Show - 09.mkv")
+        (self.lib / (partial.name + ".aria2")).write_bytes(b"")
+        with TestClient(self.app(auto_scan=True)) as c:
+            self.wait_names(c, {"Test Show - 01.mkv"})
+            self.video("Test Show - 02.mkv")
+            self.wait_names(c, {"Test Show - 01.mkv", "Test Show - 02.mkv"})
+            (self.lib / "Test Show - 01.mkv").unlink()
+            self.wait_names(c, {"Test Show - 02.mkv"})
+
+    def test_pasta_indisponivel_nao_apaga_registros(self):
+        from fastapi.testclient import TestClient
+        self.video("Test Show - 01.mkv")
+        with TestClient(self.app(auto_scan=True)) as c:
+            self.wait_names(c, {"Test Show - 01.mkv"})
+            self.lib.rename(self.root / "desconectado")
+            time.sleep(0.5)
+            self.assertEqual(self.names(c), {"Test Show - 01.mkv"})
+
+    def test_headless_nao_varre(self):
+        from fastapi.testclient import TestClient
+        self.video("Test Show - 01.mkv")
+        with mock.patch.dict(os.environ, {"AIYORI_HEADLESS": "1"}):
+            with TestClient(self.app(auto_scan=True)) as c:
+                time.sleep(0.5)
+                self.assertEqual(self.names(c), set())
+
+    def test_preferencia_de_spoiler_de_episodios(self):
+        from fastapi.testclient import TestClient
+        with TestClient(self.app(auto_scan=False)) as c:
+            self.assertIs(c.get("/api/config").json()["player"]["hide_episode_spoilers"], False)
+            r = c.post("/api/config", json={"player": {"hide_episode_spoilers": 1}})
+            self.assertEqual(r.status_code, 200)
+            self.assertIs(c.get("/api/config").json()["player"]["hide_episode_spoilers"], True)
 
 
 if __name__ == "__main__":

@@ -47,6 +47,7 @@ DEFAULTS: dict = {
                "sub_blur_aux": False,                          # Modo Spoiler: legenda de auxílio borrada
                "video_mode": "auto",                           # auto | direct | hls
                "video_quality": "source",                      # source | 1080p | 720p | 480p
+               "hide_episode_spoilers": False,                 # borra miniatura/título/sinopse dos não vistos
                "migrated": False},                             # true após o 1º salvamento: ignora o LS antigo
     "appearance": {"accent": "sapphire", "theme": "aiyori", "dynamic_cover_accent": True},
     "ui_language": "pt-BR",                            # idioma da interface (pt-BR | en | es | ja); legendas/tradução são outra chave
